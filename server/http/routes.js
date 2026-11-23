@@ -23,6 +23,9 @@ import { buildTag } from './buildTag.js';
 import { setSecurityHeaders, sendError, sendJson, splitUrl } from './common.js';
 import { clientAddress, isLocalIp } from '../net.js';
 import { handleAssetManifest, handleAssetStream } from './assetDistribution.js';
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { relOf } from './assetViews.js';
 
 const MAX_URL_LENGTH = 4096;
 
@@ -46,7 +49,7 @@ function contentSets(lobby) {
  *           lobby: import('../lobby.js').Lobby, content?: { cs: string } | null,
  *           traffic?: ReturnType<typeof import('./traffic.js').createTrafficCounter>,
  *           assetIndex?: ReturnType<typeof import('./assetIndex.js').createAssetIndex> | null,
- *           views?: ReturnType<typeof import('./assetViews.js').createManifestViews> | null, trusted?: any,
+ *           views?: ReturnType<typeof import('./assetViews.js').createManifestViews> | null, publicDir?: string, dataDir?: string, trusted?: any,
  *           versions?: ReturnType<typeof import('../versions.js').createVersionSets> | null,
  *           versionHosts?: { stats: () => object } | null }} health
  *   content: the server's vanilla content (server/plugins/identity.js); versions / versionHosts: the official versions
@@ -92,6 +95,47 @@ const wantsTraffic = (query) => /(?:^|&)traffic(?:=(?:1|true|yes))?(?:&|$)/i.tes
  * @returns {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void}
  */
 export function createRequestHandler({ serveStatic, health, log, trustProxy = 'auto', studio = null, csp = null, trustedRuntime = null }) {
+  let inFlightNoIndexHosted = null;
+  const FRESH_HOSTED_AGE_MS = 5000;
+  const MAX_STALE_HOSTED_AGE_MS = Number.isFinite(health.hostedMaxAgeMs) ? health.hostedMaxAgeMs : 60_000;
+  const COLD_HOSTED_WAIT_MS = Number.isFinite(health.hostedColdWaitMs) ? health.hostedColdWaitMs : 800;
+  const waitMs = (ms) => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
+
+  async function scanHostedWithoutIndex() {
+    const view = await health.views.get('assets.json');
+    const raw = view?.body || await readFile(path.join(health.dataDir, 'assets.json'));
+    const manifest = JSON.parse(raw.toString());
+    const paths = new Set();
+    let unsupported = false;
+    const visit = (value) => {
+      if (typeof value === 'string') {
+        if (value.startsWith('/media/')) unsupported = true;
+        else if (value.startsWith('/assets/') || value.startsWith('/fonts/')) {
+          const rel = relOf(value);
+          if (rel) paths.add(rel);
+          else unsupported = true;
+        }
+      } else if (value && typeof value === 'object') {
+        for (const child of Object.values(value)) visit(child);
+      }
+    };
+    visit(manifest);
+    if (unsupported) return { status: 503, body: { complete: false, status: 'unsupported' } };
+    const charCount = manifest.chars ? Object.keys(manifest.chars).length : 0;
+    let complete = paths.size >= 10 && (charCount === 0 || charCount >= 5);
+    const files = [...paths];
+    let next = 0;
+    const checkFiles = async () => {
+      while (complete && next < files.length) {
+        const file = files[next++];
+        const info = await stat(path.join(health.publicDir, file)).catch(() => null);
+        if (!info?.isFile()) complete = false;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(32, files.length) }, checkFiles));
+    return { status: 200, body: { complete, status: complete ? 'ready' : 'incomplete' } };
+  }
+
   async function handleRequest(req, res) {
     const url = req.url || '/';
     if (url.length > MAX_URL_LENGTH) { sendError(req, res, 414, '请求地址过长 · URI too long'); return; }
@@ -107,6 +151,117 @@ export function createRequestHandler({ serveStatic, health, log, trustProxy = 'a
     if (parts.rawPath === '/healthz') {
       const withTraffic = wantsTraffic(parts.query) && isLocalIp(clientAddress(req, trustProxy).ip);
       sendJson(req, res, 200, healthReport(health, withTraffic));
+      return;
+    }
+    if (parts.rawPath === '/api/asset-part/hosted') {
+      const index = health.assetIndex;
+      res.setHeader('Cache-Control', 'no-store');
+      if (!index && health.publicDir && health.dataDir && health.views) {
+        inFlightNoIndexHosted ||= scanHostedWithoutIndex().finally(() => { inFlightNoIndexHosted = null; });
+        const result = await inFlightNoIndexHosted;
+        sendJson(req, res, result.status, result.body);
+        return;
+      }
+      if (!index || !health.views) {
+        sendJson(req, res, 503, { complete: false, status: 'unavailable' });
+        return;
+      }
+      if (typeof index.ensureFresh !== 'function') {
+        const last = index.stats().last;
+        const scannedAt = last.at ? Date.parse(last.at) : 0;
+        if (!index.ready || !scannedAt || Date.now() - scannedAt >= FRESH_HOSTED_AGE_MS) await index.refresh();
+        const view = await health.views.get('assets.json');
+        if (view?.body && view.body.toString('utf8').includes('"/media/')) {
+          sendJson(req, res, 503, { complete: false, status: 'unsupported' });
+          return;
+        }
+        sendJson(req, res, 200, { complete: !!view && index.ready && !index.stats().last.error && view.hashed >= 10 && view.plain === 0 });
+        return;
+      }
+      let stats = index.stats();
+      let scannedAt = stats.last?.at ? Date.parse(stats.last.at) : 0;
+      let ageMs = scannedAt ? Math.max(0, Date.now() - scannedAt) : Infinity;
+      if (!stats.ready) {
+        const scan = index.ensureFresh({ maxAgeMs: FRESH_HOSTED_AGE_MS });
+        await Promise.race([scan, waitMs(COLD_HOSTED_WAIT_MS)]);
+        stats = index.stats();
+        if (!stats.ready) {
+          sendJson(req, res, 200, {
+            complete: false,
+            status: 'building',
+            building: true,
+            retryAfterMs: 1000,
+            generation: stats.generation ?? 0,
+            scannedAt: stats.last?.at || null,
+          });
+          return;
+        }
+        scannedAt = stats.last?.at ? Date.parse(stats.last.at) : 0;
+        ageMs = scannedAt ? Math.max(0, Date.now() - scannedAt) : Infinity;
+      } else if (stats.last?.error || ageMs >= MAX_STALE_HOSTED_AGE_MS) {
+        const scan = index.ensureFresh({ maxAgeMs: FRESH_HOSTED_AGE_MS });
+        await Promise.race([scan, waitMs(COLD_HOSTED_WAIT_MS)]);
+        stats = index.stats();
+        scannedAt = stats.last?.at ? Date.parse(stats.last.at) : 0;
+        ageMs = scannedAt ? Math.max(0, Date.now() - scannedAt) : Infinity;
+        if (stats.last?.error) {
+          sendJson(req, res, 200, {
+            complete: false,
+            status: 'error',
+            building: !!stats.building,
+            retryAfterMs: 1500,
+            generation: stats.generation ?? 0,
+            scannedAt: stats.last?.at || null,
+          });
+          return;
+        }
+        if (ageMs >= MAX_STALE_HOSTED_AGE_MS) {
+          sendJson(req, res, 200, {
+            complete: false,
+            status: 'unconfirmed',
+            stale: true,
+            building: !!stats.building,
+            retryAfterMs: 1000,
+            generation: stats.generation ?? 0,
+            scannedAt: stats.last?.at || null,
+          });
+          return;
+        }
+      } else if (ageMs >= FRESH_HOSTED_AGE_MS) {
+        void index.ensureFresh({ maxAgeMs: FRESH_HOSTED_AGE_MS });
+      }
+      let snapGen = index.generation;
+      let [view, localView, fxView] = await Promise.all([
+        health.views.get('assets.json'),
+        health.views.get('local-assets.json'),
+        health.views.get('local-fx.json'),
+      ]);
+      if (index.generation !== snapGen) {
+        snapGen = index.generation;
+        [view, localView, fxView] = await Promise.all([
+          health.views.get('assets.json'),
+          health.views.get('local-assets.json'),
+          health.views.get('local-fx.json'),
+        ]);
+      }
+      if (view?.body && view.body.toString('utf8').includes('"/media/')) {
+        sendJson(req, res, 503, { complete: false, status: 'unsupported' });
+        return;
+      }
+      const postStats = index.stats();
+      const complete = !!view && postStats.ready && !postStats.last?.error && view.hashed >= 10 && view.plain === 0;
+      sendJson(req, res, 200, {
+        complete,
+        status: complete ? 'ready' : 'incomplete',
+        building: !!postStats.building,
+        generation: snapGen,
+        scannedAt: postStats.last?.at || null,
+        manifests: {
+          assets: view?.hash || null,
+          localAssets: localView?.hash || null,
+          localFx: fxView?.hash || null,
+        },
+      });
       return;
     }
     if (parts.rawPath === '/api/asset-part/manifest') {

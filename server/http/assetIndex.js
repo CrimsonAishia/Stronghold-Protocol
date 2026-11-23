@@ -271,6 +271,23 @@ export function createAssetIndex({ publicDir, roots = ASSET_INDEX_ROOTS, cacheFi
     return building;
   }
 
+  /**
+   * Join an in-flight build without scheduling a redundant follow-up scan, or start one when no fresh
+   * snapshot exists. Used by status endpoints so concurrent requests coalesce onto one scan.
+   * @param {{ force?: boolean, maxAgeMs?: number }} [opts]
+   */
+  function ensureFresh({ force = false, maxAgeMs = 5000 } = {}) {
+    if (closed) return Promise.resolve();
+    if (building) {
+      if (force) again = true;
+      return building;
+    }
+    if (!force && ready && !last.error && lastBuildAt > -Infinity && (now() - lastBuildAt) < maxAgeMs) {
+      return Promise.resolve();
+    }
+    return refresh();
+  }
+
   return {
     /** Start the background build (after `delayMs`); returns at once. Idempotent. */
     start() {
@@ -280,6 +297,7 @@ export function createAssetIndex({ publicDir, roots = ASSET_INDEX_ROOTS, cacheFi
       startTimer.unref?.();
     },
     refresh,
+    ensureFresh,
     /** Resolves once the first build is done (never rejects). */
     whenReady() { return readyPromise; },
     get ready() { return ready; },
