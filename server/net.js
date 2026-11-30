@@ -110,6 +110,8 @@ export class Session {
     this.guestName = null;
     /** @type {boolean} host-reported login state; not a cryptographically verified account identity */
     this.bakaboxLoggedIn = false;
+    /** @type {string | null} platform-verified account id (null unless verified via platform adapter) */
+    this.accountId = null;
     /** @type {string | null} public avatar URL */
     this.avatarUrl = null;
     /** @type {import('ws').WebSocket | null} currently bound socket */
@@ -718,6 +720,33 @@ export class Network {
     const name = sanitizeName(msg.name);
     if (!name) { this.reply(conn, errorMsg(ERR.BAD_MSG, rid, 'bad field name')); return; }
 
+    const seq = (conn.helloSeq = (conn.helloSeq || 0) + 1);
+    const platformAuth = typeof this.handler.requiresPlatformAuth === 'function'
+      ? this.handler.requiresPlatformAuth()
+      : typeof this.handler.verifyHello === 'function';
+    const wantsVerify = platformAuth
+      && typeof this.handler.verifyHello === 'function'
+      && typeof msg.authTicket === 'string' && msg.authTicket.length > 0
+      && msg.bakaboxLoggedIn === true && msg.guest !== true;
+    if (wantsVerify) {
+      Promise.resolve(this.handler.verifyHello(msg.authTicket)).then(
+        (authRes) => {
+          if (conn.closing || this.closed || conn.ws.readyState !== WS_OPEN || !this.conns.has(conn.ws) || conn.helloSeq !== seq) return;
+          this._finishHello(conn, msg, name, this.now(), authRes || { ok: false, error: 'verify_failed' });
+        },
+        () => {
+          if (conn.closing || this.closed || conn.ws.readyState !== WS_OPEN || !this.conns.has(conn.ws) || conn.helloSeq !== seq) return;
+          this._finishHello(conn, msg, name, this.now(), { ok: false, error: 'verify_error' });
+        },
+      );
+      return;
+    }
+    this._finishHello(conn, msg, name, now, null);
+  }
+
+  /** @param {Connection} conn @param {any} msg @param {string} name @param {number} now @param {any} authRes */
+  _finishHello(conn, msg, name, now, authRes) {
+    const rid = msg.rid;
     let session = conn.session;
     let resumed = false;
     const repeat = !!session;
@@ -757,8 +786,32 @@ export class Network {
       session.guestName ??= `游客#${++this.registry.guestSequence}`; // i18n-ignore (player name)
       displayName = session.guestName;
     }
+    const prevAccountId = session.accountId;
+    let loggedIn = msg.bakaboxLoggedIn === true && msg.guest !== true;
+    const strictAuth = typeof this.handler.requiresVerifiedAccount === 'function' && this.handler.requiresVerifiedAccount();
+    const trustsClientAccountId = typeof this.handler.trustsClientAccountId === 'function' && this.handler.trustsClientAccountId();
+    if (!loggedIn) {
+      session.accountId = null;
+    } else if (authRes) {
+      if (authRes.ok && typeof authRes.accountId === 'string' && authRes.accountId) {
+        session.accountId = authRes.accountId;
+        if (typeof authRes.username === 'string' && authRes.username) {
+          const verifiedName = sanitizeName(authRes.username);
+          if (verifiedName) displayName = verifiedName;
+        }
+      } else {
+        session.accountId = null;
+        if (strictAuth) loggedIn = false;
+      }
+    } else if (trustsClientAccountId && !strictAuth) {
+      const clientAccountId = typeof msg.accountId === 'string' ? msg.accountId.trim() : '';
+      session.accountId = clientAccountId || null;
+    } else {
+      if (!repeat || strictAuth) session.accountId = null;
+      if (strictAuth) loggedIn = false;
+    }
     session.name = displayName;
-    session.bakaboxLoggedIn = msg.bakaboxLoggedIn === true && msg.guest !== true;
+    session.bakaboxLoggedIn = loggedIn;
     session.avatarUrl = session.bakaboxLoggedIn && isAvatarUrl(msg.avatarUrl) ? msg.avatarUrl : null;
     session.lastSeen = now;
     session.addr = conn.ip;
@@ -770,9 +823,13 @@ export class Network {
     let extra = null;
     try { extra = this.handler.welcomeInfo?.() ?? null; } catch (e) { this.log.error('[net] welcomeInfo crashed', e); }
     const welcome = { ...(extra && typeof extra === 'object' ? extra : null), t: 'welcome', playerId: session.playerId, token: session.token, name: session.name, serverNow: now, version: PROTOCOL_VERSION, resumed };
+    if (session.accountId) welcome.accountId = session.accountId;
     if (session.aiTakeoverFrom) { welcome.takeoverFrom = session.aiTakeoverFrom; session.aiTakeoverFrom = null; }
     if (validRid(rid)) welcome.rid = rid;
     this.reply(conn, welcome);
+    if (prevAccountId && prevAccountId !== session.accountId) {
+      try { this.handler.onAccountChange?.(session, prevAccountId, session.accountId); } catch (e) { this.log.error('[net] onAccountChange crashed', e); }
+    }
     try {
       this.handler.onHello?.(session, { resumed, repeat });
     } catch (e) {

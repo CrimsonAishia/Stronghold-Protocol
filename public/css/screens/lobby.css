@@ -855,6 +855,51 @@
   box-shadow: 0 .06rem .2rem rgba(0, 0, 0, .5);
 }
 button.ally-card:hover, button.ally-card:focus-visible { border-color: rgba(93, 240, 198, .6); }
+.ally-top__left { display: flex; align-items: center; gap: max(.16rem, 10px); flex: none; }
+.ally__body .ally-friends {
+  flex: none;
+  height: max(.62rem, 32px, calc(36px * var(--sp-ui, 1)));
+  min-width: 0;
+  padding: 0 max(.24rem, 14px);
+  gap: max(.1rem, 6px);
+  font: inherit;
+  font-size: clamp(13px, calc(.18 * var(--t)), 18px);
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: #f2f4f3;
+  background: linear-gradient(180deg, #2b2c2d, #1b1c1d);
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 0;
+  box-shadow: 0 .04rem .14rem rgba(0, 0, 0, .5);
+}
+.ally__body .ally-friends::after { display: none; }
+.ally__body .ally-friends:hover:not(:disabled), .ally__body .ally-friends:focus-visible {
+  background: linear-gradient(180deg, #323435, #212324);
+  border-color: rgba(255, 255, 255, .35);
+  box-shadow: 0 .04rem .14rem rgba(0, 0, 0, .5);
+  outline: none;
+}
+.ally__body .ally-friends .btn__icon { width: max(.24rem, 16px); height: max(.24rem, 16px); }
+.ally-public-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: .1rem;
+  row-gap: .02rem;
+  padding: .08rem .18rem;
+  font-size: calc(.15 * var(--t));
+  font-weight: 700;
+  color: #dfece7;
+  background: rgba(14, 22, 20, .82);
+  border-top: 1px solid rgba(93, 240, 198, .18);
+  cursor: pointer;
+}
+.ally-public-toggle input { width: max(.2rem, 15px); height: max(.2rem, 15px); accent-color: #4fe8c0; cursor: pointer; }
+.ally-public-toggle em { grid-column: 2; font-style: normal; font-size: calc(.12 * var(--t)); font-weight: 500; line-height: 1.3; }
+button.ally-create__btn { display: block; width: 100%; padding: 0; font: inherit; background: none; border: 0; text-align: left; cursor: pointer; }
+button.ally-create__btn:disabled { cursor: default; }
+button.ally-create__btn:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8); }
+button.ally-create__btn:hover:not(:disabled) .ally-card__bar, button.ally-create__btn:focus-visible .ally-card__bar { filter: brightness(1.06); }
 .ally-card__art { display: block; padding: .1rem .2rem 0; }
 .mf-art { display: block; width: 100%; height: auto; max-height: 1.3rem; }
 .mf-art text { font: 700 8px var(--font-display, monospace); letter-spacing: 2px; fill: currentColor; opacity: .7; }
@@ -1020,6 +1065,150 @@ button.ally-card:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8)
 /* ---- short landscape phones (≤ 520 CSS px tall) ---------------------------------------------------------- */
 /* The hub drops its left column and the radar; the dialogs keep the four cards and the button in view without scrolling
    at every 文字大小 (the cards keep only their names, the selected difficulty's description moves to the brief). */
+/* ---- Public alliance radar: every signal has an avatar card; actions expand in the map ------------ */
+.ally__body .ally-body { grid-template-columns: minmax(0, 1fr) clamp(260px, 27vw, 370px); grid-template-rows: minmax(0, 1fr); gap: 24px; padding: 10px 24px 20px; overflow: auto; scrollbar-width: thin; }
+.ally__body .ally-side { padding: 0; gap: 14px; overflow-y: auto; }
+.ally__body .ally-card { border-radius: 10px; border-color: #38423f; background: linear-gradient(145deg, #17201e, #0b1110); box-shadow: 0 12px 32px #0004; }
+.ally__body .ally-card__art { padding: 12px 20px 8px; }
+.ally__body .mf-art { max-height: min(1.05rem, 76px); }
+.ally__body .ally-card__bar { min-height: 48px; font-size: clamp(16px, calc(.25 * var(--t)), 25px); padding: 8px 14px; white-space: normal; }
+.ally__body .ally-card__bar small { font-size: clamp(12px, calc(.13 * var(--t)), 14px); }
+.ally__body .ally-public-toggle { padding: 10px 14px; font-size: clamp(12px, calc(.15 * var(--t)), 15px); gap: 8px 10px; }
+.ally__body .ally-public-toggle em { font-size: 11px; line-height: 1.4; color: #93aaa1; }
+.ally__body .ally-public-toggle input { width: 18px; height: 18px; }
+.ally__body .ally-key { height: auto; min-height: 54px; margin: 12px 14px 8px; padding: 6px 8px; gap: 8px; align-items: center; }
+.ally__body .ally-key .field, .ally__body .ally-key .field__box { height: 44px; min-width: 0; }
+.ally__body .ally-key__spec { min-width: 64px; height: 44px; min-height: 44px; padding: 0 10px; justify-content: center; font-size: 13px; }
+.ally__body .ally-recent { padding: 2px 14px 10px; font-size: 12px; line-height: 1.5; gap: 6px 8px; }
+.radar-panel { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 480px; color: #e8f0ed; }
+.radar-heading { display: flex; flex: none; align-items: center; gap: 12px; padding: 0 2px 14px; }
+.radar-eyebrow { display: block; margin-bottom: 5px; font: 10px var(--font-num, monospace); letter-spacing: .2em; color: #72918a; }
+.radar-heading h3 { display: flex; align-items: center; gap: 12px; margin: 0; font-size: clamp(19px, calc(.26 * var(--t)), 28px); font-weight: 800; letter-spacing: .06em; outline: none; }
+.radar-heading__count { color: #70e7c6; font-weight: 400; font-size: .85em; }
+.radar-heading__hint { margin-left: auto; color: #829b93; font-size: 11px; }
+.radar-icon-btn { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; border: 1px solid #3a5048; border-radius: 7px; color: #b9d4ca; background: #17251ff0; cursor: pointer; }
+.radar-icon-btn .icon { width: 19px; height: 19px; }
+.radar-icon-btn:hover:not(:disabled), .radar-icon-btn:focus-visible { color: #8cf3d3; border-color: #6ae8c3; background: #203a30; }
+.radar-icon-btn:disabled { opacity: .4; cursor: default; }
+.radar-map-shell { position: relative; flex: 1 0 280px; min-height: 280px; isolation: isolate; }
+.radar-field { position: absolute; inset: 0; overflow: clip; pointer-events: none; background: radial-gradient(ellipse at center, #174c3333, transparent 70%); mask-image: radial-gradient(ellipse at center, #000 45%, #000c 75%, transparent 100%); }
+.radar-field > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.radar-viewport { position: absolute; inset: 0; overflow: clip; cursor: grab; }
+.radar-pan-surface { position: absolute; inset: 0; touch-action: none; }
+.radar-viewport:active { cursor: grabbing; }
+.radar-viewport:focus-visible { outline: 2px solid #70e7c6; outline-offset: -3px; }
+.radar-arena { position: absolute; top: 0; left: 0; pointer-events: none; }
+.radar-arena__svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.radar-rings { fill: none; stroke: #78bca333; stroke-width: 1; }
+.radar-rings line { stroke-dasharray: 3 8; stroke: #78bca321; }
+.radar-sweep { position: absolute; left: 50%; top: 50%; width: var(--scan-size); height: var(--scan-size); margin-left: calc(var(--scan-size) / -2); margin-top: calc(var(--scan-size) / -2); border-radius: 50%; background: conic-gradient(from -90deg, transparent 0deg, #57dfa80a 45deg, #65f4b82e 86deg, #9affe67a 89.5deg, transparent 90deg); mask-image: radial-gradient(closest-side, #000 0%, #000 30%, transparent 75%); transform-origin: center; animation: mf-sweep 8s linear infinite; }
+.radar-lead { fill: none; stroke: #70c8ab55; stroke-width: 1; }
+.radar-lead.is-active { stroke: #87f4d0; stroke-width: 1.5; }
+.radar-blip { --signal: #69e7c0; position: absolute; z-index: 2; display: grid; place-items: center; transform: translate(-50%, -50%); width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--signal); cursor: pointer; pointer-events: auto; }
+.radar-blip.is-playing { --signal: #efb96d; }
+.radar-blip.is-full, .radar-blip.is-settling, .radar-blip.is-unavailable { --signal: #98a9a2; }
+.radar-blip__halo { position: absolute; inset: 7px; border: 1px solid currentColor; border-radius: 50%; opacity: .2; background: #0d1714; }
+.radar-blip__core { width: 10px; height: 10px; background: currentColor; border: 2px solid #dcfff0; border-radius: 50%; box-shadow: 0 0 14px currentColor; }
+.radar-blip.is-active .radar-blip__halo, .radar-blip.is-selected .radar-blip__halo { inset: 2px; opacity: .75; }
+.radar-blip:focus-visible { outline: 2px solid #e4fff3; outline-offset: -1px; border-radius: 50%; }
+.radar-card { position: absolute; z-index: 3; overflow: hidden; border: 1px solid #405c50; border-radius: 8px; background: linear-gradient(130deg, #1b2d26f5, #0e1915fa); color: #e7f4ec; font: inherit; text-align: left; box-shadow: 0 6px 18px #0005; pointer-events: auto; }
+.radar-card::before { content: ''; position: absolute; top: 12px; bottom: 12px; left: 0; width: 2px; background: var(--d-color); pointer-events: none; }
+.radar-card.is-expanded { z-index: 8; display: flex; flex-direction: column; max-height: var(--card-max-height); border-color: #8af0cc; background: linear-gradient(135deg, #234638, #111f18); box-shadow: 0 0 0 1px #73d9b225, 0 12px 32px #000a; }
+.radar-card.is-selected { border-color: #75dcb6; }
+.radar-card__summary { display: flex; flex: none; flex-direction: column; gap: calc(7px * var(--room-scale)); width: 100%; padding: calc(10px * var(--room-scale)); color: inherit; font: inherit; text-align: left; background: none; border: 0; cursor: pointer; }
+.radar-card__summary:focus-visible { outline: 2px solid #d7ffe7; outline-offset: -3px; }
+.radar-card__identity { display: flex; align-items: center; gap: calc(9px * var(--room-scale)); min-width: 0; }
+.radar-card__identity > span:last-child { min-width: 0; flex: 1; }
+.radar-avatar { display: inline-grid; place-items: center; flex: none; width: calc(34px * var(--room-scale)); height: calc(34px * var(--room-scale)); overflow: hidden; border: 1px solid #6a9b82; border-radius: 7px; background: linear-gradient(145deg, #527c63, #1b3629); color: #dbf6dc; font-size: 19px; font-weight: 700; }
+.radar-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.radar-card__name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: max(11px, calc(13px * var(--room-scale))); line-height: 1.5; }
+.radar-card__identity small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 1.5; color: #8eab9b; }
+.radar-card__meta, .radar-card__bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #aac4b6; }
+.radar-card__meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--d-color); }
+.radar-card__meta b { flex: none; font-size: calc(16px * var(--room-scale)); font-weight: 500; color: #ebf4ee; }
+.radar-card__meta i { font-size: 11px; font-style: normal; color: #7b9689; }
+.radar-card__bottom { padding-top: 5px; border-top: 1px solid #a0d2b71c; }
+.radar-card__bottom > .num { color: #789e89; font-size: 10px; letter-spacing: .12em; }
+.radar-status { display: inline-flex; flex: none; align-items: center; gap: 5px; color: #7ae4ba; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.radar-status .icon { width: 13px; height: 13px; }
+.radar-status.is-playing { color: #efbd79; }
+.radar-status.is-full, .radar-status.is-settling, .radar-status.is-unavailable { color: #acbcb4; }
+.radar-card.is-expanded .radar-card__summary { padding: 12px; }
+.radar-card.is-expanded .radar-card__identity { padding-right: 40px; }
+.radar-card.is-expanded .radar-avatar { width: 40px; height: 40px; }
+.radar-card.is-expanded .radar-card__name { font-size: clamp(14px, calc(.17 * var(--t)), 18px); }
+.radar-card.is-expanded .radar-card__meta { font-size: 12px; }
+.radar-card__close { position: absolute; top: 8px; right: 8px; background: #152b21; border-color: #537762; }
+.radar-card__details { display: flex; flex: 1 1 auto; flex-direction: column; gap: 10px; min-height: 0; padding: 0 12px 12px; overflow: hidden; }
+.radar-card__extra { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.radar-card__stats { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; line-height: 1.6; color: #a9c3b0; }
+.radar-card__reason { margin: 6px 0 0; color: #efbd79; font-size: 11px; line-height: 1.5; }
+.radar-card__actions { display: grid; flex: none; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px; }
+.radar-card__actions .btn { width: 100%; min-height: 48px; padding: 8px 10px; border-radius: 6px; font-size: 14px; white-space: normal; line-height: 1.35; }
+.radar-card__actions .btn__icon { width: 17px; height: 17px; flex: none; }
+.radar-card__actions .btn--primary { color: #092b1e; border-color: #96f4ce; background: linear-gradient(135deg, #8ce8bd, #4bcda0); box-shadow: 0 3px 14px #3cbb7d25; }
+.radar-empty { position: absolute; z-index: 4; inset: 12px; display: flex; align-items: center; justify-content: flex-end; flex-direction: column; gap: 10px; padding: 24px 16px; color: #a7c1b4; text-align: center; pointer-events: none; text-shadow: 0 2px 8px #000; }
+.radar-empty > .icon { width: 32px; height: 32px; color: #69b696; }
+.radar-empty strong { font-size: 17px; color: #d4e9dc; }
+.radar-empty p { margin: 0; font-size: 13px; line-height: 1.7; }
+.radar-recenter { position: absolute; right: 12px; bottom: 12px; z-index: 4; box-shadow: 0 3px 12px #0005; }
+.radar-caption { display: flex; flex: none; align-items: center; gap: 8px; min-height: 44px; font-size: 11px; color: #809f8f; }
+.radar-caption__signal { width: 5px; height: 5px; border-radius: 50%; background: #63d6aa; box-shadow: 0 0 6px #63d6aa55; }
+.radar-caption button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; margin-left: auto; min-height: 44px; padding: 4px 8px; border: 0; background: none; color: #a2bcae; font: inherit; cursor: pointer; }
+.radar-caption button .icon { width: 15px; height: 15px; }
+.radar-caption button:hover { color: #80e9bd; }
+.radar-stale-banner { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 10px; border: 1px solid #84673f; border-radius: 7px; background: #49341f; color: #f3cf91; font-size: 12px; }
+.radar-stale-banner > .icon { flex: none; width: 18px; height: 18px; }
+.radar-stale-banner .btn { margin-left: auto; min-height: 44px; }
+@media (max-width: 1100px) {
+  .ally__body .ally-body { grid-template-columns: minmax(0, 1fr) 260px; gap: 16px; padding: 8px 16px 16px; }
+  .radar-heading__hint { display: none; }
+  .radar-heading .radar-icon-btn { margin-left: auto; }
+}
+@media (max-width: 700px) {
+  .ally__body .proto-top { gap: 10px; padding: 12px 12px 4px; }
+  .ally-top__left { gap: 8px; }
+  .ally__body .proto-title .modal__title { font-size: clamp(16px, calc(.34 * var(--t)), 23px); white-space: normal; }
+  .ally__body .ally__back { width: 44px; justify-content: center; }
+  .ally__back .proto-back__home, .ally__body .ally__mode i { display: none; }
+  .ally__back > .icon { margin: 0; }
+  .ally__body .ally-friends { padding: 0 10px; }
+  .ally__body .ally-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; align-content: start; padding: 8px 12px 16px; gap: 18px; }
+  .ally__body .ally-stage { height: clamp(440px, 64vh, 620px); min-height: 0; }
+  .ally__body .ally-side { min-height: auto; }
+  .ally__body .ally-card__art { display: none; }
+  .radar-panel { min-height: 0; }
+}
+@media (max-height: 520px) {
+  .ally__body .ally-body { align-items: start; }
+  .ally__body .ally-side { min-height: 0; gap: 8px; }
+  .ally__body .ally-card__art { display: none; }
+  .ally__body .ally-card__bar { min-height: 48px; padding: 8px 10px; font-size: 18px; }
+  .ally__body .ally-card--create .ally-card__bar small { font-size: 11px; line-height: 1.3; }
+  .ally__body .ally-public-toggle { min-height: 40px; padding: 8px 10px; font-size: 12px; }
+  .ally__body .ally-key { margin: 8px 10px 6px; }
+  .ally__body .ally-recent { flex-wrap: wrap; justify-content: center; gap: 4px 6px; margin: 0 8px 6px; padding: 0; min-height: 24px; font-size: 11px; }
+  .ally__body .ally-recent .code-chip { padding: 2px 6px; font-size: 12px; letter-spacing: .08em; }
+  .ally__body .ally-recent > * { flex: none; }
+}
+@media (min-width: 600px) and (max-height: 520px) {
+  .ally__body .proto-top { padding-top: 8px; padding-bottom: 4px; }
+  .ally__body .ally-body { grid-template-columns: minmax(0, 1fr) 240px; grid-template-rows: minmax(0, 1fr); gap: 14px; }
+  .ally__body .ally-stage { height: 100%; min-height: 0; }
+  .radar-panel { height: 100%; min-height: 0; }
+  .radar-heading { padding-bottom: 8px; }
+  .radar-eyebrow { display: none; }
+  .radar-heading h3 { font-size: 18px; }
+  .radar-map-shell { flex-basis: 160px; min-height: 160px; }
+  .radar-card.is-expanded .radar-card__summary { padding: 8px 10px; gap: 4px; }
+  .radar-card.is-expanded .radar-card__identity small { display: none; }
+  .radar-card.is-expanded .radar-avatar { width: 30px; height: 30px; }
+  .radar-card.is-expanded .radar-card__meta { padding-right: 44px; }
+  .radar-card__details { padding: 0 10px 10px; gap: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { .radar-sweep { animation: none; } }
+.sp-reduced-motion .radar-sweep { animation: none; }
+
 @media (max-height: 520px) {
   /* the entries span the screen's width here: at least 128 px each, so a wrapped English name has a line of its own
      (at 2.1rem, 84 px, 「Simulation」 was 95 px at 小). [ASSUMED] the width */
@@ -1131,6 +1320,8 @@ button.ally-card:disabled .ally-card__bar { filter: grayscale(.5) brightness(.8)
   .ally-recent { font-size: min(calc(.24 * var(--t)), 14px); line-height: 1.35; } /* [ASSUMED] the cap, like the difficulty line's */
   .code-chip { font-size: calc(.28 * var(--t)); }
   .ally-guide { font-size: calc(.3 * var(--t)); }
+  .ally-public-toggle { padding: 4px 10px; font-size: clamp(11px, calc(.22 * var(--t)), 14px); }
+  .ally-public-toggle em { display: none; }
 }
 /* ---- 转场 (PR #643, the event's screen changes): a screen comes up from black, its panels slide in one after another ---- */
 .lobby-hub, .modal__box.proto, .modal__box.ally { --tr-ease: cubic-bezier(.16, .84, .3, 1); }

@@ -87,6 +87,23 @@
 .rs-clock__ping .ping { height: auto; min-height: .32rem; padding-top: 1px; padding-bottom: 1px; }
 .rs-tools { display: flex; gap: .08rem; margin-left: .1rem; }
 .rs-top__right { display: flex; align-items: center; gap: .14rem; }
+.rs-top__right .room-friends {
+  --btn-bg: rgba(24, 34, 30, .95);
+  height: max(.56rem, 32px, calc(34px * var(--sp-ui, 1)));
+  padding: 0 .18rem;
+  font-size: calc(.18 * var(--t));
+  font-weight: 800;
+  color: #eef5f2;
+  background: var(--btn-bg);
+  border: 1px solid rgba(93, 240, 198, .55);
+  border-radius: .06rem;
+  box-shadow: 0 .04rem .14rem rgba(0, 0, 0, .45);
+}
+.rs-top__right .room-friends .btn__icon { color: #5df0c6; width: max(.28rem, 16px); height: max(.28rem, 16px); }
+.rs-top__right .room-friends:hover:not(:disabled), .rs-top__right .room-friends:focus-visible {
+  border-color: #5df0c6;
+  background: rgba(34, 48, 44, .96);
+}
 .rs .rs-loadout {
   --pl-ink: #222b28;
   display: flex;
@@ -141,6 +158,29 @@
   border-radius: .05rem;
 }
 .rs-key__copy:hover, .rs-key__copy:focus-visible { filter: brightness(1.06); }
+.rs-key__public {
+  display: inline-flex;
+  align-items: center;
+  gap: .06rem;
+  height: 78%;
+  padding: 0 .14rem;
+  font: inherit;
+  font-size: calc(.17 * var(--t));
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  color: #c9cecc;
+  background: rgba(255, 255, 255, .06);
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: .05rem;
+  cursor: pointer;
+  transition: border-color var(--t-fast), background-color var(--t-fast), color var(--t-fast);
+}
+.rs-key__public:hover:not(:disabled), .rs-key__public:focus-visible:not(:disabled) { border-color: rgba(79, 232, 192, .6); color: #f0f4f2; }
+.rs-key__public.is-on { color: #8ff0d1; background: rgba(78, 216, 175, .2); border-color: var(--mint-500); }
+.rs-key__public:disabled { opacity: .55; cursor: default; }
+.rs-key__public.is-ro { cursor: help; opacity: .9; }
+.rs-key__public .icon { width: 1em; height: 1em; flex: none; }
 .rs-key--solo { gap: .1rem; padding-right: .2rem; font-size: calc(.16 * var(--t)); color: #b7bdbb; }
 /* beside a longer title (规程: 「Regulation Level 1」 and the version on two lines) 「SINGLE OPERATOR / 1 Doctor only」
    wraps at 大 / 特大 in an 800–960 px window: the plate grows with it instead of cutting the second line */
@@ -377,7 +417,7 @@
   grid-template-rows: auto auto;
   column-gap: .1rem;
   align-items: center;
-  min-height: max(.76rem, 32px, calc(46px * var(--sp-ui, 1)));
+  min-height: max(1.04rem, 32px, calc(46px * var(--sp-ui, 1)), calc(.44 * var(--t) + .16rem));
   margin-top: .08rem;
   padding: .06rem .1rem;
   background: linear-gradient(90deg, #232626, #161818);
@@ -393,7 +433,10 @@
 .rseat__me { position: absolute; left: -.1rem; top: -.1rem; display: grid; place-items: center; width: max(.26rem, 16px); height: max(.26rem, 16px); color: #08221b; background: #4fe8c0; border-radius: 3px; }
 .rseat__me .icon { width: 80%; height: 80%; }
 .rseat__plate--empty { display: flex; justify-content: center; border-style: dashed; border-color: rgba(255, 255, 255, .12); background: none; font-size: calc(.15 * var(--t)); }
-.rseat--empty .rseat__art { grid-template-rows: 1fr auto; padding-bottom: .5rem; background: linear-gradient(135deg, transparent 47%, rgba(255, 255, 255, .06) 50%, transparent 53%), #141616; }
+.rseat--empty .rseat__art { grid-template-rows: minmax(0, 1fr); padding: .14rem .12rem .34rem; background: linear-gradient(135deg, transparent 47%, rgba(255, 255, 255, .06) 50%, transparent 53%), #141616; }
+.rseat__empty-actions { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 10px; width: 100%; height: 100%; min-height: 0; }
+.rseat__empty-actions .rseat__invite { align-self: center; width: 100%; text-align: center; }
+.rseat__empty-actions .rseat__add { align-self: center; margin-top: 0; min-height: 40px; padding: 6px 12px; font-size: calc(.14 * var(--t)); }
 .rseat__invite { align-self: end; display: flex; flex-direction: column; align-items: center; gap: .1rem; padding: .2rem .1rem; font: inherit; color: #eef0ef; background: none; border: 0; }
 .rseat__plus { position: relative; width: max(.9rem, 32px, calc(46px * var(--sp-ui, 1))); height: max(.9rem, 32px, calc(46px * var(--sp-ui, 1))); }
 .rseat__plus::before, .rseat__plus::after { content: ''; position: absolute; background: #f2f4f3; box-shadow: 0 0 .1rem rgba(255, 255, 255, .5); }
@@ -730,7 +773,10 @@
      the host's 「Standing by」 / 待機中 below the art at 大 / 特大 on the 640 / 667 px phones (§35.18 review of the text-fit
      fixes). [ASSUMED] */
   .seat__content.is-ready { display: none; }
-  .rseat--empty .rseat__art { padding-bottom: 6px; }
+  .rseat--empty .rseat__art { padding: 4px 8px 8px; }
+  .rseat__empty-actions { height: 100%; justify-content: flex-start; overflow-y: auto; scrollbar-width: none; gap: 4px; }
+  .rseat__empty-actions > :first-child { margin-top: auto; }
+  .rseat__empty-actions .rseat__add { min-height: 28px; padding: 3px 8px; }
   .rseat__invite { gap: 2px; padding: 2px 4px; }
   .rseat__invite b { font-size: min(calc(.34 * var(--t)), calc(18px + var(--t-step) / 2)); line-height: 1.15; }
   .rseat__wait small { font-size: min(calc(.16 * var(--t)), calc(15px + var(--t-step) / 2)); }
@@ -769,6 +815,8 @@
   .rs-pill__diff, .rs-pill__ver { font-size: min(calc(.28 * var(--t)), calc(20px + var(--t-step))); }
   .rs-key__code { font-size: calc(.36 * var(--t)); }
   .rs-key__copy { font-size: min(calc(.26 * var(--t)), calc(18px + var(--t-step))); }
+  .rs-key__public { padding: 0 6px; font-size: min(calc(.22 * var(--t)), calc(15px + var(--t-step))); }
+  .rs-top__right .room-friends { height: 32px; padding: 0 10px; font-size: min(calc(.22 * var(--t)), calc(15px + var(--t-step))); }
   /* English 「Copy」's descenders came within 0.1 px of the button's bottom at 特大 (its cap top 7.4 px below the top): set
      a pixel higher a step above 中, 2 px at 特大, so at 小 / 中, where it was centred, it stays put (review of 7aa59703:
      a fixed 4 px set it 2 px high at 小). [ASSUMED] */

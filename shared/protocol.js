@@ -1,7 +1,7 @@
 // Normative message catalogue (DESIGN §8). Used by server (validation) and client (building requests).
 // Every client→server message is `{ t, rid?, ...fields }`. Unknown `t` or invalid fields ⇒ ERR.BAD_MSG.
 
-import { DIFFICULTIES, NAME_MAX_LEN, ROOM_CODE_LEN, MAX_SEATS, EMOTES, GEO, REHEARSAL_MAX_CANDIDATES } from './constants.js';
+import { DIFFICULTIES, NAME_MAX_LEN, ROOM_CODE_LEN, ROOM_LIST_MAX_PAGE_SIZE, MAX_SEATS, EMOTES, GEO, REHEARSAL_MAX_CANDIDATES } from './constants.js';
 import { isDroppableChess } from './standIn.js';
 import { diySlotIds, validateDiyPicks } from './diy.js';
 import { cultivatedStats, isPotential, isCultivate, POTENTIAL_DEFAULT, CULTIVATE_DEFAULT, hasPotentialData } from './potential.js';
@@ -512,7 +512,9 @@ export const C2S = {
   // server that does not know the field ignores it (it is only read after a full validateC2S pass).
   hello: { name: (v) => isStr(v, NAME_MAX_LEN) && v.trim().length > 0, token: (v) => v == null || isStr(v, 64), version: (v) => v == null || isInt(v, 0, 1e6),
     noReplace: isBool, claimAt: (v) => isNum(v, 0, Number.MAX_SAFE_INTEGER), delta: (v) => v == null || isInt(v, 0, 1e6), guest: isBool, bakaboxLoggedIn: isBool, avatarUrl: isAvatarUrl,
-    $optional: ['token', 'version', 'noReplace', 'claimAt', 'delta', 'guest', 'bakaboxLoggedIn', 'avatarUrl'] },
+    authTicket: (v) => v == null || isStr(v, 4096),
+    accountId: (v) => v == null || isId(v),
+    $optional: ['token', 'version', 'noReplace', 'claimAt', 'delta', 'guest', 'bakaboxLoggedIn', 'avatarUrl', 'authTicket', 'accountId'] },
   ping: { c: (v) => typeof v === 'number' && Number.isFinite(v) },
   // test: only the literal true (DESIGN §34.8). Omit it for a normal room — `false` is a bad field, so a
   // string cannot sneak in as "not a test". The server still refuses it unless SP_TEST_MODE is on.
@@ -522,8 +524,22 @@ export const C2S = {
   // the server applies `true` solely to a solo room of a version whose solo is timed, and ignores it otherwise, so a
   // default create stays the message it was.
   // modeId: an official mode of a laddered version's room mode (规程's solo: 极速模拟 / 规程等级 n); ignored elsewhere
-  'room.create': { mode: (v) => v === 'solo' || v === 'coop', difficulty: (v) => DIFFICULTIES.includes(v), test: (v) => v === true, version: isVersionId, soloUnlimited: isBool, modeId: isId, $optional: ['test', 'difficulty', 'version', 'soloUnlimited', 'modeId'] },
-  'room.join': { $optional: ['testAck'], testAck: (v) => v === true, code: (v) => isStr(v, ROOM_CODE_LEN + 2) && /^[A-Za-z0-9]+$/.test(v) },
+  'room.create': { mode: (v) => v === 'solo' || v === 'coop', difficulty: (v) => DIFFICULTIES.includes(v), test: (v) => v === true, version: isVersionId, soloUnlimited: isBool, modeId: isId, public: isBool, $optional: ['test', 'difficulty', 'version', 'soloUnlimited', 'modeId', 'public'] },
+  'room.join': { $optional: ['testAck', 'source', 'roomInstanceId'], testAck: (v) => v === true, code: (v) => isStr(v, ROOM_CODE_LEN + 2) && /^[A-Za-z0-9]+$/.test(v), source: (v) => v === 'directory' || v === 'code' || v === 'invite', roomInstanceId: isId },
+  'room.setPublic': { public: isBool },
+  'room.list': {
+    all: isBool,
+    page: (v) => isInt(v, 1, 1000),
+    pageSize: (v) => isInt(v, 1, ROOM_LIST_MAX_PAGE_SIZE),
+    query: (v) => isStr(v, 64),
+    difficulty: (v) => DIFFICULTIES.includes(v),
+    version: isVersionId,
+    status: (v) => v === 'waiting' || v === 'playing' || v === 'settling',
+    joinableOnly: isBool,
+    $optional: ['all', 'page', 'pageSize', 'query', 'difficulty', 'version', 'status', 'joinableOnly'],
+  },
+  'room.invite': { targetAccountId: isId, requestId: isId },
+  'room.inviteRespond': { inviteId: isId, accept: isBool, testAck: (v) => v === true, $optional: ['testAck'] },
   'p2p.enable': { enabled: isBool },
   'p2p.signal': { epoch: isId, to: isId, description: isPeerDescription, candidate: isPeerCandidate, $optional: ['description', 'candidate'] },
   'p2p.ready': { epoch: isId, ready: isBool, seq: (v) => Number.isSafeInteger(v) && v >= 0 },
@@ -574,7 +590,7 @@ export const C2S = {
   // spectator seats (remake feature, community report #26; MAX_SPECTATORS): take one of a co-op room's spectator seats —
   // in its lobby or while its match runs — never a player seat; the host frees one by playerId (the spectator gets
   // room.closed { reason: 'kicked' }). room.leave / g.leave leave a spectator seat like a player seat.
-  'room.spectate': { $optional: ['testAck'], testAck: (v) => v === true, code: (v) => isStr(v, ROOM_CODE_LEN + 2) && /^[A-Za-z0-9]+$/.test(v) },
+  'room.spectate': { $optional: ['testAck', 'source', 'roomInstanceId'], testAck: (v) => v === true, code: (v) => isStr(v, ROOM_CODE_LEN + 2) && /^[A-Za-z0-9]+$/.test(v), source: (v) => v === 'directory' || v === 'code' || v === 'invite', roomInstanceId: isId },
   'room.removeSpectator': { playerId: isId },
   // the room's plugins (DESIGN §32, P1a; host, before the match — like a difficulty change it un-readies the others):
   // the plugins of this server the room switches on, in any order (the server closes the set over their requirements
@@ -693,7 +709,7 @@ export const C2S = {
 export const S2C = [
   'welcome', 'ok', 'error', 'pong',
   'p2p.config', 'p2p.signal', 'p2p.frame',
-  'room.state', 'room.closed', 'm.chat', 'm.chat.history',
+  'room.state', 'room.closed', 'room.listResult', 'room.inviteReceived', 'room.inviteUpdated', 'm.chat', 'm.chat.history',
   'm.public', 'm.private', 'm.field', 'm.toast', 'm.ticker', 'm.emote', 'm.result',
   // m.layer { playerId, bondId, add } — own live prep layer gain; ephemeral, never replayed on resync.
   'm.layer',

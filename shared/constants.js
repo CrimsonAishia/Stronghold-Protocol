@@ -39,6 +39,10 @@ export const REHEARSAL_MAX_CANDIDATES = 16;
 export const SETUP_REROLL_COOLDOWN_MS = 30_000;
 export const ROOM_CODE_LEN = 4;
 export const NAME_MAX_LEN = 12;
+export const ROOM_LIST_PAGE_SIZES = Object.freeze({ narrow: 4, desktop: 6, wide: 8 });
+export const ROOM_LIST_MAX_PAGE_SIZE = 8;
+export const INVITE_TTL_MS = 120_000;
+export const INVITE_COOLDOWN_MS = 10_000;
 
 export const DIFFICULTIES = ['FUNNY', 'NORMAL', 'HARD', 'ABYSS'];
 export const DIFFICULTY_NAMES = { FUNNY: N_('标准模拟'), NORMAL: N_('险境模拟'), HARD: N_('绝境模拟'), ABYSS: N_('终极模拟') };
@@ -231,6 +235,12 @@ export const ERR = Object.freeze({
   VERSION_UNKNOWN: 'VERSION_UNKNOWN',
   VERSION_UNSUPPORTED: 'VERSION_UNSUPPORTED',
   VERSION_VOTE: 'VERSION_VOTE',
+  ROOM_NOT_PUBLIC: 'ROOM_NOT_PUBLIC',
+  INVITE_NOT_FOUND: 'INVITE_NOT_FOUND',
+  INVITE_EXPIRED: 'INVITE_EXPIRED',
+  INVITE_COOLDOWN: 'INVITE_COOLDOWN',
+  NOT_FRIENDS: 'NOT_FRIENDS',
+  PLATFORM_UNAVAILABLE: 'PLATFORM_UNAVAILABLE',
   INTERNAL: 'INTERNAL',
 });
 
@@ -262,6 +272,12 @@ export const ERR_TEXT = {
   VERSION_UNKNOWN: N_('本服务器没有启用该版本'),
   VERSION_UNSUPPORTED: N_('该版本不能用于当前房间，请检查模拟方式与插件支持的版本'),
   VERSION_VOTE: N_('切换版本投票进行中，请等投票结束'),
+  ROOM_NOT_PUBLIC: N_('该同盟已转为非公开，请刷新房间列表'),
+  INVITE_NOT_FOUND: N_('邀请不存在或已失效'),
+  INVITE_EXPIRED: N_('邀请已过期'),
+  INVITE_COOLDOWN: N_('向该好友发送邀请过于频繁，请稍后再试'),
+  NOT_FRIENDS: N_('对方不是你的好友，无法发送邀请'),
+  PLATFORM_UNAVAILABLE: N_('平台身份或好友校验服务暂不可用'),
 };
 
 // ---- Emotes (交流, research 09 §4) -----------------------------------------------------------------------------

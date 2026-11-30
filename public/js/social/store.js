@@ -12,6 +12,10 @@ export const INITIAL_SOCIAL_STATE = Object.freeze({
     friends: false,
     progress: false,
   },
+  extendedCapabilities: {
+    authTicket: false,
+    invites: false,
+  },
   selfProfile: null,
   profileChecked: false,
   friends: [],
@@ -23,6 +27,10 @@ export const INITIAL_SOCIAL_STATE = Object.freeze({
   filter: 'all', // 'all' | 'online'
   searchQuery: '',
   roomShareEnabled: false,
+  pendingInvites: [],
+  inviteBusyByAccount: {},
+  inviteStatusByAccount: {},
+  inviteRespondBusyId: null,
 });
 
 export const socialStore = createStore({ ...INITIAL_SOCIAL_STATE });

@@ -113,6 +113,9 @@ export function describeError(err) {
   // blocked by NOT_READY keep the generic texts.
   if (err.code === 'NOT_READY' && err.detail === 'at least one player must remain seated') return t('至少保留一名参赛博士');
   if (err.code === 'ROOM_FULL' && err.detail === 'no free spectator seat') return t('观战席已满');
+  if (err.code === 'PLATFORM_UNAVAILABLE' && err.detail === 'recipient_not_connected') return t('该好友当前未进入游戏，请先复制密钥发给对方');
+  if (err.code === 'BAD_TARGET' && err.detail === 'recipient_in_match') return t('该好友正在对局中，暂不可邀请');
+  if (err.code === 'BAD_TARGET' && err.detail === 'recipient_in_room') return t('该好友已在其他同盟中，暂不可邀请');
   if (err.code && Object.hasOwn(ERR_TEXT, err.code)) return t(ERR_TEXT[err.code]);
   if (typeof err.message === 'string' && err.message) return t(err.message);
   if (typeof err.msg === 'string' && err.msg) return t(err.msg);

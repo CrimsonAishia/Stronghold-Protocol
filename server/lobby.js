@@ -249,6 +249,9 @@ import { ruleOption } from '../shared/plugins/rules.js';
 import { msg, wireMessage } from '../shared/i18n.js';
 import { DEFAULT_VERSION } from '../shared/versions.js';
 import { parseTestModeEnv, testModeGate, unrecognizedTestMode } from './testMode.js';
+import { queryRoomDirectory } from './roomDirectory.js';
+import { createPlatformClient } from './platformClient.js';
+import { RoomInviteManager } from './roomInvites.js';
 
 /** Room code alphabet: uppercase letters without I and O (and no digits, so no 0/1). */
 export const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -384,6 +387,8 @@ export class Room {
    */
   constructor(code, mode, difficulty, now, version = DEFAULT_VERSION) {
     this.code = code;
+    this.roomInstanceId = 'rm_' + randomBytes(8).toString('hex');
+    this.isPublic = false;
     this.mode = mode;
     this.difficulty = difficulty;
     /** the official version the room plays (shared/versions.js id; header "Official versions") */
@@ -529,6 +534,8 @@ export class Room {
       ...(this.soloUnlimited === true ? { soloUnlimited: true } : {}),
       // a laddered room's official mode (规程's solo): omitted elsewhere, so a default room.state stays identical
       ...(this.modeId ? { modeId: this.modeId } : {}),
+      // public radar visibility (ALLIANCE-LOBBY-PLAN §4.1): omitted when false so a default room.state stays identical
+      ...(this.isPublic === true ? { public: true } : {}),
     };
   }
 }
@@ -612,6 +619,16 @@ export class Lobby {
     if (testHostOpt != null) this.setTestHost(testHostOpt);
     /** @type {Map<string, Room>} */
     this.rooms = new Map();
+    this.serverId = options.serverId || (typeof process !== 'undefined' && process.env?.SP_SERVER_ID) || 'srv_' + randomBytes(4).toString('hex');
+    this.platform = options.platform || createPlatformClient();
+    this.requireVerifiedAccount = options.requireVerifiedAccount === true;
+    this.directoryRevision = 0;
+    this.invites = new RoomInviteManager({
+      serverId: this.serverId,
+      now: this.now,
+      ttlMs: options.inviteTtlMs,
+      cooldownMs: options.inviteCooldownMs,
+    });
     /** @type {Map<string, NodeJS.Timeout>} lobby grace timers by playerId */
     this.graceTimers = new Map();
     /** @type {Map<string, NodeJS.Timeout>} deferred (coalesced) resyncs by playerId */
@@ -727,15 +744,85 @@ export class Lobby {
   // net.js handler interface
   // ---------------------------------------------------------------------------------------------------
 
+  /** Verify an auth ticket presented in `hello` via the configured platform adapter. */
+  verifyHello(ticket) {
+    return this.platform.verifyAuthTicket(ticket);
+  }
+
+  /** Whether hello tickets are verified against a configured platform backend. */
+  requiresPlatformAuth() {
+    return this.platform.isConfigured().auth === true;
+  }
+
+  /** When no platform backend is configured, trust the BakaBox host-supplied accountId unless strict mode is on. */
+  trustsClientAccountId() {
+    return this.platform.isConfigured().auth !== true && this.requireVerifiedAccount !== true;
+  }
+
+  /** Whether multiplayer requires a server-verified platform accountId (strict mode). */
+  requiresVerifiedAccount() {
+    return this.requireVerifiedAccount === true;
+  }
+
+  /** Whether `session` passes multiplayer admission (login + optional verified account). */
+  canUseMultiplayer(session) {
+    if (!session || session.bakaboxLoggedIn !== true) return false;
+    if (this.requireVerifiedAccount && !session.accountId) return false;
+    return true;
+  }
+
+  /** Bump directory revision when a public coop room changes visibly. */
+  bumpDirectory(room) {
+    if (!room || (room.mode === 'coop' && room.isPublic)) this.directoryRevision++;
+  }
+
+  /** Deliver an invite status update to connected sessions of the host and recipient. */
+  notifyInviteUpdate(inv) {
+    if (!inv) return;
+    for (const s of this.registry.all()) {
+      if (!s.connected) continue;
+      if (s.accountId && (s.accountId === inv.targetAccountId || s.accountId === inv.hostAccountId)) {
+        sendSession(s, { t: 'room.inviteUpdated', invite: inv });
+      }
+    }
+  }
+
+  /** Cancel pending invites for a room instance and notify connected participants. */
+  invalidateRoomInvites(room, reason) {
+    if (!room?.roomInstanceId) return;
+    const changed = this.invites.invalidateRoom(room.roomInstanceId, reason);
+    for (const inv of changed) this.notifyInviteUpdate(inv);
+  }
+
+  /** Handle account logout or switch on a session: cancel old invites and leave coop rooms if unverified/switched. */
+  onAccountChange(session, prevAccountId, nextAccountId) {
+    if (prevAccountId) {
+      const changed = this.invites.invalidateAccount(prevAccountId, 'account_changed');
+      for (const inv of changed) this.notifyInviteUpdate(inv);
+    }
+    const room = this.roomOf(session);
+    if (room?.mode === 'coop' && (prevAccountId !== nextAccountId || !nextAccountId)) {
+      const seat = room.seatOf(session.playerId);
+      if (seat) seat.avatarUrl = null;
+      this.removeMember(room, session.playerId);
+      sendSession(session, { t: 'room.closed', reason: 'login_required' });
+    }
+  }
+
   /**
    * After `welcome`: resend room state / match state for resumed (or repeated) hellos.
    * @param {import('./net.js').Session} session
    * @param {{ resumed: boolean, repeat: boolean }} info
    */
   onHello(session, { resumed, repeat }) {
+    if (session.accountId && session.connected && !this.roomOf(session)) {
+      for (const inv of this.invites.pendingFor(session.accountId)) {
+        sendSession(session, { t: 'room.inviteReceived', invite: inv });
+      }
+    }
     if (!resumed && !repeat) return;
     const room = this.roomOf(session);
-    if (room?.mode === 'coop' && session.bakaboxLoggedIn !== true) {
+    if (room?.mode === 'coop' && !this.canUseMultiplayer(session)) {
       const seat = room.seatOf(session.playerId);
       if (seat) seat.avatarUrl = null;
       this.removeMember(room, session.playerId);
@@ -845,10 +932,15 @@ export class Lobby {
    * @param {{ from?: { seat: Seat, gen: number } | null } | null} [ctx]
    */
   handleMessage(session, msg, ctx = null) {
-    if (this.roomOf(session)?.mode === 'coop' && session.bakaboxLoggedIn !== true && msg.t !== 'room.leave') return fail(ERR.LOGIN_REQUIRED);
+    if (this.roomOf(session)?.mode === 'coop' && !this.canUseMultiplayer(session) && msg.t !== 'room.leave') return fail(ERR.LOGIN_REQUIRED);
     switch (msg.t) {
       case 'room.create': return this.create(session, msg);
       case 'room.join': return this.join(session, msg);
+      case 'room.spectate': return this.spectate(session, msg);
+      case 'room.setPublic': return this.setPublic(session, msg);
+      case 'room.list': return this.listRooms(session, msg);
+      case 'room.invite': return this.invite(session, msg);
+      case 'room.inviteRespond': return this.inviteRespond(session, msg);
       case 'room.leave': return this.leave(session);
       case 'room.chat': return this.chatMessage(session, msg);
       case 'room.chatHistory': return this.chatHistory(session);
@@ -870,7 +962,6 @@ export class Lobby {
       case 'room.diy': return this.diy(session, msg);
       case 'room.skins': return this.skins(session, msg);
       case 'room.card': return this.card(session, msg);
-      case 'room.spectate': return this.spectate(session, msg);
       case 'room.removeSpectator': return this.removeSpectator(session, msg);
       case 'room.setPlugins': return this.setPlugins(session, msg);
       case 'room.setMode': return this.setMode(session, msg);
@@ -957,6 +1048,7 @@ export class Lobby {
         else this.callMatch(room, 'onDisconnect', session.playerId);
       }
     } else this.startGrace(room, seat);
+    this.bumpDirectory(room);
     this.broadcastState(room);
   }
 
@@ -997,8 +1089,8 @@ export class Lobby {
   // room.* handlers
   // ---------------------------------------------------------------------------------------------------
 
-  create(session, { mode, difficulty: asked, test, version: askedVersion, soloUnlimited, modeId: askedMode } = {}) {
-    if (mode === 'coop' && session.bakaboxLoggedIn !== true) return fail(ERR.LOGIN_REQUIRED);
+  create(session, { mode, difficulty: asked, test, version: askedVersion, soloUnlimited, modeId: askedMode, public: askPublic } = {}) {
+    if (mode === 'coop' && !this.canUseMultiplayer(session)) return fail(ERR.LOGIN_REQUIRED);
     // A test room exists only when the process switch allowed it. The check runs before the room is built.
     if (test === true && this.testEnabled !== true) return fail(ERR.TEST_DISABLED);
     // the official version (header "Official versions"): left out, the server's default
@@ -1064,6 +1156,7 @@ export class Lobby {
       if (m) room.difficulty = DIFFICULTIES.includes(m.difficulty) ? m.difficulty : 'FUNNY';
     }
     room.test = test === true;
+    room.isPublic = mode === 'coop' && askPublic === true;
     // 「不限时」 only on a solo room of a version whose solo is timed (header). Anywhere else the key is ignored, so a
     // stray true cannot change a default or co-op create.
     if (mode === 'solo' && soloUnlimited === true && this.versionSoloTimed(version)) room.soloUnlimited = true;
@@ -1076,16 +1169,19 @@ export class Lobby {
     session.roomCode = code;
     session.notice = null;
     session.pendingResult = null;
+    this.bumpDirectory(room);
     this.log.info(`[lobby] ${code} created (${mode}/${difficulty}${version !== DEFAULT_VERSION ? `, ${version}` : ''}${room.test ? ', test' : ''}) by ${session.name}`);
     this.broadcastState(room);
     return OK;
   }
 
-  join(session, { code, testAck }) {
-    if (session.bakaboxLoggedIn !== true) return fail(ERR.LOGIN_REQUIRED);
+  join(session, { code, testAck, source, roomInstanceId }) {
+    if (!this.canUseMultiplayer(session)) return fail(ERR.LOGIN_REQUIRED);
     const norm = String(code).trim().toUpperCase();
     const room = norm.length === ROOM_CODE_LEN ? this.rooms.get(norm) : undefined;
     if (!room) return fail(ERR.ROOM_NOT_FOUND);
+    if (roomInstanceId && room.roomInstanceId !== roomInstanceId) return fail(ERR.ROOM_NOT_FOUND, 'room instance mismatch');
+    if (source === 'directory' && room.isPublic !== true) return fail(ERR.ROOM_NOT_PUBLIC);
     if (room.test && testAck !== true) return fail(ERR.TEST_CONFIRM);
     const cur = this.roomOf(session);
     // idempotent for members; a spectator of this room goes on below: it may take a free player seat (header)
@@ -1104,6 +1200,7 @@ export class Lobby {
     session.notice = null;
     session.pendingResult = null;
     if (!room.hostId) room.hostId = session.playerId;
+    this.bumpDirectory(room);
     this.broadcastState(room);
     return OK;
   }
@@ -1116,14 +1213,214 @@ export class Lobby {
   }
 
   /**
+   * room.setPublic { public } (host, before match, co-op only): toggle directory visibility.
+   */
+  setPublic(session, { public: nextPublic }) {
+    const room = this.roomOf(session);
+    if (!room) return fail(ERR.NOT_IN_ROOM);
+    if (room.spectatorOf(session.playerId)) return fail(ERR.SPECTATOR);
+    if (room.hostId !== session.playerId) return fail(ERR.NOT_HOST);
+    if (room.mode !== 'coop') return fail(ERR.BAD_TARGET, 'solo rooms cannot be public');
+    if (room.match) return fail(ERR.ROOM_STARTED);
+    this.dropReplay(room, session.playerId);
+    const next = nextPublic === true;
+    if (room.isPublic !== next) {
+      room.isPublic = next;
+      this.directoryRevision++;
+      this.broadcastState(room);
+    }
+    return OK;
+  }
+
+  /**
+   * room.list: return sanitized public co-op summaries (all rooms for the radar, or a legacy page).
+   */
+  listRooms(session, msg = {}) {
+    if (!this.canUseMultiplayer(session)) return fail(ERR.LOGIN_REQUIRED);
+    const result = queryRoomDirectory(
+      this.rooms.values(),
+      { serverId: this.serverId, revision: this.directoryRevision, now: this.now() },
+      msg,
+    );
+    sendSession(session, {
+      t: 'room.listResult',
+      ...(msg.rid != null ? { rid: msg.rid } : {}),
+      ...result,
+    });
+    return OK;
+  }
+
+  /**
+   * room.invite { targetAccountId, requestId }: host sends a directed invitation to a verified friend.
+   */
+  async invite(session, { targetAccountId, requestId }) {
+    if (!this.canUseMultiplayer(session)) return fail(ERR.LOGIN_REQUIRED);
+    if (!session.accountId) {
+      return fail(this.platform.isConfigured().auth ? ERR.LOGIN_REQUIRED : ERR.PLATFORM_UNAVAILABLE, 'account verification required');
+    }
+    const room = this.roomOf(session);
+    if (!room) return fail(ERR.NOT_IN_ROOM);
+    if (room.mode !== 'coop') return fail(ERR.BAD_TARGET, 'solo rooms cannot invite');
+    if (room.match) return fail(ERR.ROOM_STARTED);
+    if (room.hostId !== session.playerId) return fail(ERR.NOT_HOST);
+    if (room.freeSeat() < 0) return fail(ERR.ROOM_FULL);
+    if (targetAccountId === session.accountId) return fail(ERR.BAD_TARGET, 'cannot invite yourself');
+    const checksFriendship = this.platform.isConfigured().friends === true;
+    if (!checksFriendship && this.requireVerifiedAccount) {
+      return fail(ERR.PLATFORM_UNAVAILABLE, 'friendship verification unavailable');
+    }
+
+    const senderAccountId = session.accountId;
+    const roomInstanceId = room.roomInstanceId;
+    if (checksFriendship) {
+      const fRes = await this.platform.verifyFriendship(senderAccountId, targetAccountId);
+      if (!fRes.ok) return fail(ERR.PLATFORM_UNAVAILABLE, fRes.error);
+      if (!fRes.areFriends) return fail(ERR.NOT_FRIENDS);
+    }
+
+    if (room.disposed || room.roomInstanceId !== roomInstanceId) return fail(ERR.ROOM_NOT_FOUND);
+    if (room.match) return fail(ERR.ROOM_STARTED);
+    if (room.hostId !== session.playerId || session.accountId !== senderAccountId) return fail(ERR.NOT_HOST);
+    if (room.freeSeat() < 0) return fail(ERR.ROOM_FULL);
+
+    const targetSessions = [];
+    for (const s of this.registry.all()) {
+      if (s.connected && s.accountId === targetAccountId) targetSessions.push(s);
+    }
+    const lobbySessions = targetSessions.filter((s) => !this.roomOf(s));
+    if (targetSessions.length > 0 && lobbySessions.length === 0) {
+      const inMatch = targetSessions.some((s) => !!this.roomOf(s)?.match);
+      return fail(ERR.BAD_TARGET, inMatch ? 'recipient_in_match' : 'recipient_in_room');
+    }
+
+    const created = this.invites.createOrReuse({ room, hostSession: session, targetAccountId, requestId });
+    if (created.error === 'cooldown') return fail(ERR.INVITE_COOLDOWN);
+    if (created.error === 'rate') return fail(ERR.RATE, 'invite rate limit');
+
+    const inv = created.invite;
+    let deliveredWs = false;
+    for (const s of lobbySessions) {
+      if (sendSession(s, { t: 'room.inviteReceived', invite: inv })) deliveredWs = true;
+    }
+
+    const platformDelivery = this.platform.isConfigured().invites;
+    let deliveryError = !platformDelivery && !deliveredWs ? 'recipient_not_connected' : null;
+    if (!created.idempotent && platformDelivery) {
+      const dRes = await this.platform.deliverInvite(inv);
+      if (!dRes.ok) deliveryError = dRes.error;
+    }
+    if (deliveryError && !deliveredWs) {
+      if (!created.reused) {
+        inv.status = 'cancelled';
+        inv.reason = 'delivery_failed';
+        inv.updatedAt = this.now();
+        this.invites.byRequest.delete(`${senderAccountId}:${requestId}`);
+        this.invites.cooldowns.delete(`${senderAccountId}:${targetAccountId}`);
+      }
+      return fail(ERR.PLATFORM_UNAVAILABLE, deliveryError);
+    }
+    return OK;
+  }
+
+  /**
+   * room.inviteRespond { inviteId, accept, testAck? }: bound recipient accepts or declines an invitation.
+   */
+  async inviteRespond(session, { inviteId, accept, testAck }) {
+    if (!this.canUseMultiplayer(session)) return fail(ERR.LOGIN_REQUIRED);
+    if (!session.accountId) {
+      return fail(this.platform.isConfigured().auth ? ERR.LOGIN_REQUIRED : ERR.PLATFORM_UNAVAILABLE, 'account verification required');
+    }
+    const inv = this.invites.get(inviteId);
+    if (!inv) return fail(ERR.INVITE_NOT_FOUND);
+    if (inv.targetAccountId !== session.accountId) return fail(ERR.BAD_TARGET, 'invite belongs to another account');
+    if (inv.status === 'expired') return fail(ERR.INVITE_EXPIRED);
+    if (inv.status !== 'pending') return fail(ERR.INVITE_NOT_FOUND, `invite ${inv.status}`);
+
+    if (!accept) {
+      inv.status = 'declined';
+      inv.reason = 'declined';
+      inv.updatedAt = this.now();
+      this.notifyInviteUpdate(inv);
+      return OK;
+    }
+
+    if (this.platform.isConfigured().friends) {
+      const fRes = await this.platform.verifyFriendship(inv.hostAccountId, session.accountId);
+      if (!fRes.ok) return fail(ERR.PLATFORM_UNAVAILABLE, fRes.error);
+      if (!fRes.areFriends) {
+        inv.status = 'cancelled';
+        inv.reason = 'not_friends';
+        inv.updatedAt = this.now();
+        this.notifyInviteUpdate(inv);
+        return fail(ERR.NOT_FRIENDS);
+      }
+    }
+
+    const fresh = this.invites.get(inviteId);
+    if (!fresh || fresh.status === 'expired') return fail(ERR.INVITE_EXPIRED);
+    if (fresh.status !== 'pending') return fail(ERR.INVITE_NOT_FOUND, `invite ${fresh.status}`);
+
+    const room = this.rooms.get(fresh.roomCode);
+    if (!room || room.disposed || room.roomInstanceId !== fresh.roomInstanceId) {
+      fresh.status = 'cancelled';
+      fresh.reason = 'room_closed';
+      fresh.updatedAt = this.now();
+      this.notifyInviteUpdate(fresh);
+      return fail(ERR.ROOM_NOT_FOUND);
+    }
+    if (room.hostId !== fresh.hostPlayerId) {
+      fresh.status = 'cancelled';
+      fresh.reason = 'host_changed';
+      fresh.updatedAt = this.now();
+      this.notifyInviteUpdate(fresh);
+      return fail(ERR.INVITE_NOT_FOUND, 'host changed');
+    }
+    if (room.match) return fail(ERR.ROOM_STARTED);
+
+    const cur = this.roomOf(session);
+    if (cur && cur.match) return fail(ERR.ROOM_STARTED, 'leave your running match first');
+    if (room.test && testAck !== true) return fail(ERR.TEST_CONFIRM);
+
+    const idx = room.freeSeat();
+    if (idx < 0) return fail(ERR.ROOM_FULL);
+
+    if (cur === room && !room.spectatorOf(session.playerId)) {
+      fresh.status = 'accepted';
+      fresh.reason = 'accepted';
+      fresh.updatedAt = this.now();
+      this.notifyInviteUpdate(fresh);
+      this.sendState(room, session);
+      return OK;
+    }
+
+    if (room.versionVote) this.voidVersionVote(room, 'members');
+    if (cur) this.removeMember(cur, session.playerId);
+    room.seats[idx] = this.humanSeat(idx, session, room);
+    session.roomCode = room.code;
+    session.notice = null;
+    session.pendingResult = null;
+    if (!room.hostId) room.hostId = session.playerId;
+
+    fresh.status = 'accepted';
+    fresh.reason = 'accepted';
+    fresh.updatedAt = this.now();
+    this.notifyInviteUpdate(fresh);
+    this.bumpDirectory(room);
+    this.broadcastState(room);
+    return OK;
+  }
+
+  /**
    * room.spectate: one of a co-op room's MAX_SPECTATORS spectator seats, in its lobby or during its match (header). In a
    * running match the match registers the spectator and resends what it may see (Match.addSpectator).
    */
-  spectate(session, { code, testAck }) {
-    if (session.bakaboxLoggedIn !== true) return fail(ERR.LOGIN_REQUIRED);
+  spectate(session, { code, testAck, source, roomInstanceId }) {
+    if (!this.canUseMultiplayer(session)) return fail(ERR.LOGIN_REQUIRED);
     const norm = String(code).trim().toUpperCase();
     const room = norm.length === ROOM_CODE_LEN ? this.rooms.get(norm) : undefined;
     if (!room) return fail(ERR.ROOM_NOT_FOUND);
+    if (roomInstanceId && room.roomInstanceId !== roomInstanceId) return fail(ERR.ROOM_NOT_FOUND, 'room instance mismatch');
+    if (source === 'directory' && room.isPublic !== true) return fail(ERR.ROOM_NOT_PUBLIC);
     if (room.test && testAck !== true) return fail(ERR.TEST_CONFIRM);
     const cur = this.roomOf(session);
     if (cur === room) {
@@ -1139,6 +1436,7 @@ export class Lobby {
     session.roomCode = room.code;
     session.notice = null;
     session.pendingResult = null;
+    this.bumpDirectory(room);
     this.broadcastState(room);
     if (room.match) this.callMatch(room, 'addSpectator', session.playerId);
     return OK;
@@ -1166,6 +1464,7 @@ export class Lobby {
     // Freeing a player seat invalidates the version vote, including when its host stays as a spectator.
     if (room.versionVote) this.voidVersionVote(room, 'members');
     if (room.hostId === session.playerId) this.migrateHost(room);
+    this.bumpDirectory(room);
     this.broadcastState(room);
     return OK;
   }
@@ -1220,6 +1519,7 @@ export class Lobby {
       room.modeId = modeId;
       if (room.content?.modeId) { const rest = { ...room.content }; delete rest.modeId; room.content = Object.freeze(rest); }
       for (const s of room.seats) if (s && !s.isBot && s.playerId !== room.hostId) s.ready = false;
+      this.bumpDirectory(room);
       this.broadcastState(room);
     }
     return OK;
@@ -1315,6 +1615,7 @@ export class Lobby {
       if ((before?.cs ?? null) !== (content?.cs ?? null)) for (const s of [...room.seats, ...room.spectators]) if (s && !s.isBot)  { s.content = null; s.consentCs = null; }
       this.log.info(`[lobby] ${room.code} plugins: ${content?.plugins?.length ? content.plugins.map((p) => `${p.id}@${p.version}`).join(', ') : 'none'}${room.modded ? ` (content ${content.cs.slice(0, 8)})` : ''}`);
     }
+    this.bumpDirectory(room);
     this.broadcastState(room);
     return OK;
   }
@@ -1426,6 +1727,7 @@ export class Lobby {
     room.difficulty = difficulty;
     room.content = content;
     for (const s of room.seats) if (s && !s.isBot && s.playerId !== room.hostId) s.ready = false;
+    this.bumpDirectory(room);
     this.broadcastState(room);
     return OK;
   }
@@ -1716,6 +2018,7 @@ export class Lobby {
       if (s.card && !operators.has(s.card)) s.card = null;
     }
     this.log.info(`[lobby] ${room.code} version → ${version} (${how})`);
+    this.bumpDirectory(room);
     this.broadcastState(room);
     return OK;
   }
@@ -1734,6 +2037,7 @@ export class Lobby {
     let playerId;
     do playerId = 'ai_' + randomBytes(4).toString('hex'); while (room.seatOf(playerId));
     room.seats[idx] = { seat: idx, playerId, name, isBot: true, ready: true, connected: true, left: false };
+    this.bumpDirectory(room);
     this.broadcastState(room);
     return OK;
   }
@@ -1747,6 +2051,7 @@ export class Lobby {
     const target = room.seats[seat];
     if (!target || !target.isBot) return fail(ERR.BAD_TARGET, 'seat does not hold an AI');
     room.seats[seat] = null;
+    this.bumpDirectory(room);
     this.broadcastState(room);
     return OK;
   }
@@ -2097,6 +2402,11 @@ export class Lobby {
     if (versions) info.versions = versions;
     // Omitted when the switch is off, so a welcome from a normal server stays identical.
     if (this.testEnabled === true) info.testMode = true;
+    info.serverId = this.serverId;
+    const platCaps = this.platform.isConfigured();
+    info.socialCaps = platCaps.friends
+      ? platCaps
+      : { auth: platCaps.auth, friends: !this.requireVerifiedAccount, invites: platCaps.invites };
     return info;
   }
 
@@ -2196,6 +2506,8 @@ export class Lobby {
       room.matchKey = key;
       room.replay = null;
       room.matchCount++;
+      this.invalidateRoomInvites(room, 'match_started');
+      this.bumpDirectory(room);
       this.log.info(`[lobby] ${room.code} match #${room.matchCount} starting (${room.mode}/${room.difficulty}, ${seats.length} seats, seed ${seed}${room.test ? ', test' : ''}${modded ? `, content ${room.content.cs.slice(0, 8)}${match.hosted ? ' in its match host' : ''}` : ''}${versioned ? `, version ${room.version}${match.hosted ? ' in its match host' : ''}` : ''})`);
       this.broadcastState(room);
       match.start();
@@ -2240,6 +2552,7 @@ export class Lobby {
     if (!host || host.isBot || host.left) this.migrateHost(room);
     if (room.activeHumans().length === 0) this.disposeRoom(room, 'empty');
     else {
+      this.bumpDirectory(room);
       this.broadcastState(room);
       // its plugins changed on disk during the match: the host can apply them again now
       if (room.pluginsChanged) this.tellPluginsChanged(room);
@@ -2384,7 +2697,7 @@ export class Lobby {
   routeGameNow(session, msg) {
     const room = this.roomOf(session);
     if (!room) return fail(ERR.NOT_IN_ROOM);
-    if (room.mode === 'coop' && session.bakaboxLoggedIn !== true && msg.t !== 'g.leave') return fail(ERR.LOGIN_REQUIRED);
+    if (room.mode === 'coop' && !this.canUseMultiplayer(session) && msg.t !== 'g.leave') return fail(ERR.LOGIN_REQUIRED);
     if (msg.t === 'g.test') {
       if (!this.testEnabled) return fail(ERR.TEST_DISABLED);
       if (room.test !== true) return fail(ERR.TEST_FORBIDDEN);
@@ -2530,7 +2843,10 @@ export class Lobby {
     if (room.disposed) return; // onLeave may have ended the match and emptied the room
     if (room.hostId === playerId) this.migrateHost(room);
     if (room.activeHumans().length === 0) this.disposeRoom(room, 'empty');
-    else this.broadcastState(room);
+    else {
+      this.bumpDirectory(room);
+      this.broadcastState(room);
+    }
   }
 
   /**
@@ -2543,6 +2859,7 @@ export class Lobby {
     room.spectators.splice(i, 1);
     if (room.disposed) return true;
     this.callMatch(room, 'removeSpectator', playerId);
+    this.bumpDirectory(room);
     this.broadcastState(room);
     return true;
   }
@@ -2554,6 +2871,10 @@ export class Lobby {
     const prev = room.hostId;
     room.hostId = pick ? pick.playerId : null;
     if (pick && prev !== pick.playerId) this.log.info(`[lobby] ${room.code} host → ${pick.name}`);
+    if (room.hostId !== prev) {
+      this.invalidateRoomInvites(room, 'host_changed');
+      this.bumpDirectory(room);
+    }
     // a host change voids the version vote (header "Official versions") — defensive: while a vote is open (no match) the
     // host only changes by leaving, kick or grace timeout, whose freed seat voided it already (removeMember)
     if (room.hostId !== prev && room.versionVote) this.voidVersionVote(room, 'members');
@@ -2593,7 +2914,9 @@ export class Lobby {
   disposeRoom(room, reason) {
     if (room.disposed) return;
     this.peerRelay.clear(room);
+    this.invalidateRoomInvites(room, reason || 'room_closed');
     room.disposed = true;
+    this.bumpDirectory(room);
     room.chat.length = 0;
     room.chatSentAt.clear();
     if (this.rooms.get(room.code) === room) { this.trustedRuntime?.event('roomClosed',{room:room.toState(this.now())}); this.rooms.delete(room.code); }

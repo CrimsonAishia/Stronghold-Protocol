@@ -9,6 +9,7 @@ import { sanitizeId, sanitizeAvatar } from '../integrations/bakaboxBridge.js';
 
 /**
  * @typedef {Object} FriendProgress
+ * @property {string|null} activity
  * @property {string|null} version
  * @property {string|null} mode
  * @property {string|null} difficulty
@@ -60,6 +61,7 @@ export function parseProgress(rawExtra) {
   const paused = rawExtra.paused === true;
   const spectating = rawExtra.spectating === true;
 
+  const activity = typeof rawExtra.activity === 'string' ? rawExtra.activity.trim() : null;
   const statusLabel = typeof rawExtra.statusLabel === 'string' ? rawExtra.statusLabel.trim() : '';
   const detailText = typeof rawExtra.detailText === 'string' ? rawExtra.detailText.trim() : '';
 
@@ -75,6 +77,7 @@ export function parseProgress(rawExtra) {
   }
 
   return {
+    activity,
     version,
     mode,
     difficulty,
@@ -101,8 +104,9 @@ export function normalizeFriend(raw) {
     : (typeof raw.username === 'string' ? raw.username.trim()
       : (typeof raw.nickname === 'string' ? raw.nickname.trim() : ''));
 
-  const tag = typeof raw.tag === 'string' ? raw.tag.trim()
+  const rawTag = typeof raw.tag === 'string' ? raw.tag.trim()
     : (typeof raw.userTag === 'string' ? raw.userTag.trim() : null);
+  const tag = rawTag ? (rawTag.replace(/^#+/, '').trim() || null) : null;
 
   const avatar = sanitizeAvatar(raw.avatar ?? raw.avatarUrl ?? raw.headImg);
   const status = normalizeStatus(raw.status);

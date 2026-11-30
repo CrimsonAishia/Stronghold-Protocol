@@ -125,6 +125,7 @@ export function buildPresencePayload(gameState, { shareRoomCode = null, hostOrig
   if (room && !room.inMatch) {
     const isShared = !!shareRoomCode && shareRoomCode === room.code;
     const roomCode = isShared ? room.code : null;
+    const origin = hostOrigin || (typeof location !== 'undefined' && location?.origin ? location.origin : '');
     return {
       schemaVersion: 1,
       status: 'online',
@@ -138,7 +139,7 @@ export function buildPresencePayload(gameState, { shareRoomCode = null, hostOrig
       phase: null,
       paused: false,
       spectating,
-      roomShare: roomCode ? { code: roomCode, origin: hostOrigin || undefined } : null,
+      roomShare: roomCode ? { code: roomCode, origin: origin || undefined } : null,
       updatedAt: Date.now(),
     };
   }

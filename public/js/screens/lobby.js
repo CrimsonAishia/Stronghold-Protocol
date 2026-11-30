@@ -46,7 +46,8 @@ import { levelProgress, levelOf } from './settle.js';
 import { OwnBackdrop, LobbyScene, LobbyMediaButton } from '../ui/lobbyMedia.js';
 import { toast, toastError } from '../ui/toasts.js';
 import { GuideButton, openGuide } from '../ui/guide.js';
-import { RadarScene, CreateArt, JoinArt } from '../ui/allyArt.js';
+import { CreateArt, JoinArt } from '../ui/allyArt.js';
+import { AllianceRadar } from '../ui/allianceRadar.js';
 import { ProtocolScene } from '../ui/protocolScene.js';
 import { AchievementDialog, useStatsOpen } from './stats.js';
 import { SweepReport } from './sweep.js';
@@ -54,7 +55,7 @@ import { Emblem } from './title.js';
 import { AllianceBackdrop, useLobbyArt } from '../ui/allianceScene.js';
 import { RegulationBackdrop, REGULATION, REGULATION_ART } from '../ui/regulationBackdrop.js';
 import { SettingsButton } from '../ui/settings.js';
-import { detectFeatures } from '../ui/device.js';
+import { detectFeatures, SHORT_SCREEN_QUERY, useMediaQuery } from '../ui/device.js';
 import { LoadoutButton } from './loadout.js';
 import { FriendsDrawerButton } from '../ui/friendsDrawer.js';
 import { socialStore } from '../social/store.js';
@@ -234,31 +235,32 @@ export function parseRoomParam(search) {
   }
 }
 
-/** Recently joined/created co-op room codes (most recent first). */
+/** Recently joined/created co-op room codes (most recent first, at most 3). */
 export function recentRooms() {
   const list = loadPref('recentRooms', []);
-  return Array.isArray(list) ? list.filter((c) => typeof c === 'string' && CODE_RE.test(c)).slice(0, 4) : [];
+  return Array.isArray(list) ? list.filter((c) => typeof c === 'string' && CODE_RE.test(c)).slice(0, 3) : [];
 }
 
 /** @param {string} code */
 export function rememberRoom(code, test = false) {
   if (!CODE_RE.test(code)) return;
-  const recent = [code, ...recentRooms().filter((c) => c !== code)].slice(0, 4);
+  const recent = [code, ...recentRooms().filter((c) => c !== code)].slice(0, 3);
   const marks = loadPref('recentTestRooms', []);
   savePref('recentTestRooms', recent.filter(c => c === code ? test : Array.isArray(marks) && marks.includes(c)));
   savePref('recentRooms', recent);
 }
 
-export async function joinKnown(type, key) {
+export async function joinKnown(type, key, extra = {}) {
   await refreshOnlineLogin();
-  try { return await net.request(type, { code: key }); } catch (err) {
+  const payload = { code: key, ...(extra && typeof extra === 'object' ? extra : {}) };
+  try { return await net.request(type, payload); } catch (err) {
     if (err?.code !== ERR.TEST_CONFIRM) throw err;
     const text = type === 'room.spectate'
       ? t('这是测试房间，不计入任何记录。确认观战？')
       : t('这是测试房间，不计入任何记录。确认加入？');
     if (await confirmDialog({ title: t('测试'), text })) {
       await refreshOnlineLogin();
-      return net.request(type, { code: key, testAck: true });
+      return net.request(type, { ...payload, testAck: true });
     }
   }
 }
@@ -689,14 +691,28 @@ export function ProtocolSelect({ roomMode, difficulty, onDifficulty, onClose, on
  * room) and the 加入同盟 card (the key field — the project's TextField — with 观战, the recent keys that only fill it,
  * 加入同盟). The project's Modal styled to fill the screen. The field is labelled 同盟密钥.
  */
-export function AllianceSelect({ onClose, onCreate, difficulty = 'FUNNY', code, onCode, codeOk, online, busy, onJoin, onSpectate, recent, marks, focusKey,
-  testMode = false, asTest = false, onTest = () => {} }) {
+export function AllianceSelect({
+  onClose, onCreate, difficulty = 'FUNNY', code, onCode, codeOk, online, busy, onJoin, onSpectate, recent, marks, focusKey,
+  short = false,
+  testMode = false, asTest = false, onTest = () => {},
+  createPublic = false, onCreatePublic = () => {},
+  directory = null, radarLoading = false, radarRefreshing = false, radarStaleError = null,
+  radarSelectedId = null, onRadarSelect = () => {},
+  onRadarRefresh = () => {},
+  onJoinDirectoryRoom = () => {},
+  onSpectateDirectoryRoom = () => {},
+  versions = null,
+}) {
   const diffName = DIFFICULTY_NAMES[difficulty] ? t(DIFFICULTY_NAMES[difficulty]) : '';
+  const shownRecent = Array.isArray(recent) ? recent.slice(0, 3) : [];
   return html`<${Modal} open=${true} onClose=${onClose} class="ally" veilClass="proto-veil">
     <div class="ally__body">
       <div class="proto__bg ally__bg" aria-hidden="true"></div>
       <header class="proto-top">
-        <${BackPlate} onClick=${onClose} class="ally__back" />
+        <div class="ally-top__left">
+          <${BackPlate} onClick=${onClose} class="ally__back" />
+          <${FriendsDrawerButton} class="ally-friends" />
+        </div>
         <div class="proto-title">
           <h2 class="modal__title">${t('选择同盟方式')}</h2>
           <span class="proto-title__mode ally__mode"><${Icon} name="users" />${t('同盟模拟')}<i>ALLIANCE SIMULATION</i></span>
@@ -704,16 +720,36 @@ export function AllianceSelect({ onClose, onCreate, difficulty = 'FUNNY', code, 
       </header>
       <div class="proto-body ally-body">
         <section class="ally-stage">
-          <${RadarScene} />
-          <button type="button" class="ally-guide" onClick=${() => openGuide(0)}><span class="ally-guide__icon"><${Icon} name="book" /></span>${t('玩法说明')}</button>
+          <${AllianceRadar}
+            directory=${directory}
+            loading=${radarLoading}
+            refreshing=${radarRefreshing}
+            staleError=${radarStaleError}
+            selectedId=${radarSelectedId}
+            busy=${busy}
+            online=${online}
+            versions=${versions}
+            onRefresh=${onRadarRefresh}
+            onSelect=${onRadarSelect}
+            onJoinRoom=${onJoinDirectoryRoom}
+            onSpectateRoom=${onSpectateDirectoryRoom}
+            onOpenGuide=${() => openGuide(0)}
+          />
         </section>
         <section class="ally-side">
-          <button type="button" class="ally-card ally-card--create ally-create" data-testid="alliance-create" data-difficulty=${difficulty}
-              disabled=${!online || busy === 'create'} aria-busy=${busy === 'create' ? 'true' : 'false'} onClick=${() => onCreate()}>
+          <div class="ally-card ally-card--create ally-create">
             <span class="ally-card__art"><${CreateArt} /></span>
-            <span class="ally-card__bar"><span class="ally-card__icon">${busy === 'create' ? html`<${Spinner} size="sm" />` : html`<${Icon} name="plus" />`}</span><span class="ally-card__name">${t('创建同盟')}</span>
-              <small>${online ? t('难度：{name}（可在同盟内更改）', { name: diffName }) : t('正在连接服务器…')}</small></span>
-          </button>
+            <label class="ally-public-toggle" data-testid="alliance-public-toggle"
+              title=${t('开启后其他博士可在雷达中浏览并加入，默认关闭（按当前账号记忆）')}>
+              <input type="checkbox" checked=${createPublic} onChange=${(e) => onCreatePublic(e.target.checked)} />
+              <span>${t('公开到房间雷达')}</span>
+            </label>
+            <button type="button" class="ally-create__btn" data-testid="alliance-create" data-difficulty=${difficulty}
+                disabled=${!online || busy === 'create'} aria-busy=${busy === 'create' ? 'true' : 'false'} onClick=${() => onCreate()}>
+              <span class="ally-card__bar"><span class="ally-card__icon">${busy === 'create' ? html`<${Spinner} size="sm" />` : html`<${Icon} name="plus" />`}</span><span class="ally-card__name">${t('创建同盟')}</span>
+                <small>${online ? t('难度：{name}', { name: diffName }) : t('正在连接服务器…')}</small></span>
+            </button>
+          </div>
           ${testMode ? html`<label class="create-box__test ally-test" data-testid="create-test">
             <input type="checkbox" checked=${asTest} onChange=${(e) => onTest(e.target.checked)} />
             <span>${t('测试房间')}</span>
@@ -723,17 +759,17 @@ export function AllianceSelect({ onClose, onCreate, difficulty = 'FUNNY', code, 
             <span class="ally-card__art"><${JoinArt} /></span>
             <div class="ally-key">
               <${TextField} class="ally-key__field" size="key" icon="key" value=${code} transform=${normalizeCode} onInput=${onCode} onEnter=${() => onJoin()}
-                placeholder=${t('同盟密钥')} placeholderShort=${t('同盟密钥')} ariaLabel=${t('同盟密钥')}
+                placeholder=${short ? t('同盟密钥') : t('输入同盟密钥 / 粘贴邀请链接')} placeholderShort=${t('同盟密钥')} ariaLabel=${t('同盟密钥')}
                 modalFocus=${!!focusKey} />
               <button type="button" class="ally-key__spec join-spectate" disabled=${!codeOk || !online || busy === 'spectate'} onClick=${() => onSpectate()}
                 title=${t('以观战者身份进入：不占博士席位，只能观看（每个同盟最多 {MAX_SPECTATORS} 名，模拟进行中也可进入）', { MAX_SPECTATORS })}>
                 ${busy === 'spectate' ? html`<${Spinner} size="sm" />` : html`<${Icon} name="eye" />`}${t('观战')}</button>
             </div>
             <span class="ally-recent join-foot">
-              ${recent.length ? html`<span class="t-lo">${t('最近的同盟')}</span>
-                ${recent.map((c) => html`<button key=${c} type="button" class="code-chip num" title=${t('填入密钥（不会直接加入）')}
+              ${shownRecent.length ? html`<span class="t-lo">${t('最近的同盟')}</span>
+                ${shownRecent.map((c) => html`<button key=${c} type="button" class="code-chip num" title=${t('填入密钥（不会直接加入）')}
                   onClick=${() => onCode(c)}>${c}${Array.isArray(marks) && marks.includes(c) ? html` <${TestMark} />` : null}</button>`)}`
-                : null}
+                : html`<span class="t-dim">${t('向同伴索取 {ROOM_CODE_LEN} 位同盟密钥，或直接打开邀请链接', { ROOM_CODE_LEN })}</span>`}
             </span>
             <button type="button" class="ally-card__bar ally-card__bar--join" disabled=${!codeOk || !online || busy === 'join'} onClick=${() => onJoin()}>
               <span class="ally-card__icon"><${Icon} name="users" /></span>${t('加入同盟')}${busy === 'join' ? html`<${Spinner} size="sm" />` : null}
@@ -760,8 +796,31 @@ export function LobbyScreen() {
   const [ladderMode, setLadderMode] = useState(() => { const v = loadPref('lobby.ladderMode', null); return typeof v === 'string' ? v : null; });
   // the open dialogs: 选择同盟方式 (同盟模拟 / 密钥加入) and 选择模拟协议 (独立模拟)
   const [allyOpen, setAllyOpen] = useState(false);
-  const loggedIn = useStore((s) => canPlayOnline(s.selfProfile), Object.is, socialStore);
+  const selfProfile = useStore((s) => s.selfProfile, Object.is, socialStore);
+  const loggedIn = canPlayOnline(selfProfile);
   useEffect(() => { if (!loggedIn) setAllyOpen(false); }, [loggedIn]);
+  const publicPrefKey = (() => {
+    const id = selfProfile?.uid || selfProfile?.businessUserId || '';
+    return id ? `lobby.createPublic.${id}` : '';
+  })();
+  const [createPublic, setCreatePublic] = useState(() => (publicPrefKey ? loadPref(publicPrefKey, false) === true : false));
+  useEffect(() => {
+    setCreatePublic(publicPrefKey ? loadPref(publicPrefKey, false) === true : false);
+  }, [publicPrefKey]);
+  const setCreatePublicPref = (on) => {
+    const next = on === true;
+    setCreatePublic(next);
+    if (publicPrefKey) savePref(publicPrefKey, next);
+  };
+
+  // Public room radar directory state
+  const [directory, setDirectory] = useState(null);
+  const [radarLoading, setRadarLoading] = useState(false);
+  const [radarRefreshing, setRadarRefreshing] = useState(false);
+  const [radarStaleError, setRadarStaleError] = useState(false);
+  const [radarSelectedId, setRadarSelectedId] = useState(null);
+  const dirInFlight = useRef(false);
+  const dirQueued = useRef(false);
   const [soloOpen, setSoloOpen] = useState(false);
   const [code, setCode] = useState('');
   const [asTest, setAsTest] = useState(false);
@@ -772,6 +831,7 @@ export function LobbyScreen() {
   const [sweepOpen, setSweepOpen] = useState(false);
   const [achOpen, setAchOpen] = useState(false);
   const [coarse] = useState(() => detectFeatures().coarse);
+  const shortScreen = useMediaQuery(SHORT_SCREEN_QUERY);
   const alive = useRef(true);
   const inFlight = useRef(false); // synchronous guard against double clicks (state updates are async)
   useEffect(() => () => { alive.current = false; }, []);
@@ -813,6 +873,86 @@ export function LobbyScreen() {
       if (alive.current) setBusy(null);
     }
   };
+  const fetchDirectoryRef = useRef(null);
+  const directoryRef = useRef(null);
+  directoryRef.current = directory;
+  const dirParamsRef = useRef(null);
+  dirParamsRef.current = {
+    allyOpen,
+    online,
+    selectedId: radarSelectedId,
+  };
+
+  const fetchDirectory = async ({ manual = false, resetSelectionOnMissing = false } = {}) => {
+    const cur = dirParamsRef.current;
+    if (!cur.allyOpen || !cur.online) return;
+    if (dirInFlight.current) {
+      dirQueued.current = true;
+      return;
+    }
+    dirInFlight.current = true;
+    if (!directoryRef.current) setRadarLoading(true);
+    if (manual) setRadarRefreshing(true);
+    try {
+      const res = await net.request('room.list', { all: true });
+      if (!alive.current || !dirParamsRef.current.allyOpen) return;
+      setDirectory(res);
+      setRadarStaleError(false);
+      const sel = dirParamsRef.current.selectedId;
+      if (sel && !(res?.rooms || []).some((r) => r.roomInstanceId === sel)) {
+        setRadarSelectedId(null);
+        if (resetSelectionOnMissing) {
+          toast(t('所选房间已关闭或取消公开'), 'info');
+        }
+      }
+    } catch (err) {
+      if (!alive.current) return;
+      setRadarStaleError(true);
+      if (manual) toastError(err);
+    } finally {
+      dirInFlight.current = false;
+      if (alive.current) {
+        setRadarLoading(false);
+        setRadarRefreshing(false);
+        if (dirQueued.current && dirParamsRef.current.allyOpen && dirParamsRef.current.online) {
+          dirQueued.current = false;
+          fetchDirectory({ resetSelectionOnMissing: false });
+        }
+      }
+    }
+  };
+  fetchDirectoryRef.current = fetchDirectory;
+
+  useEffect(() => {
+    if (!allyOpen) {
+      setRadarSelectedId(null);
+      setRadarStaleError(false);
+      return undefined;
+    }
+    if (!online) return undefined;
+    fetchDirectoryRef.current?.({ resetSelectionOnMissing: false });
+    return undefined;
+  }, [allyOpen, online]);
+
+  useEffect(() => {
+    if (!allyOpen || !online) return undefined;
+    const id = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchDirectoryRef.current?.({ resetSelectionOnMissing: true });
+      }
+    }, 5000);
+    const onVis = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        fetchDirectoryRef.current?.({ resetSelectionOnMissing: true });
+      }
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(id);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [allyOpen, online]);
+
   // 独立模拟: at the difficulty picked on 选择模拟协议; 创建同盟: at the remembered one, changed in the room by the host
   // (`version`: the lobby's, only when welcome.versions is present — protocol §4; omitted when the server offers 第二期下半 alone)
   const create = (mode) => run('create', async () => {
@@ -821,8 +961,42 @@ export function LobbyScreen() {
       mode, difficulty: mode === 'solo' ? shownSolo : shownCoop, ...(testMode && asTest ? { test: true } : {}), ...(versions ? { version } : {}),
       ...(mode === 'solo' && soloFree && soloTimed === true ? { soloUnlimited: true } : {}),
       ...(mode === 'solo' && shownMode ? { modeId: shownMode } : {}),
+      ...(mode === 'coop' && createPublic ? { public: true } : {}),
     });
   });
+  const joinDirectoryRoom = (room) => {
+    if (!room?.code || !room?.roomInstanceId) return;
+    run('join', () => joinKnown('room.join', room.code, {
+      source: 'directory',
+      roomInstanceId: room.roomInstanceId,
+    }).catch((err) => {
+      if (
+        err?.code === ERR.ROOM_NOT_PUBLIC
+        || err?.code === ERR.ROOM_NOT_FOUND
+        || err?.code === ERR.ROOM_FULL
+        || err?.code === ERR.IN_PROGRESS
+      ) {
+        fetchDirectoryRef.current?.({ manual: true, resetSelectionOnMissing: false });
+      }
+      throw err;
+    }));
+  };
+  const spectateDirectoryRoom = (room) => {
+    if (!room?.code || !room?.roomInstanceId) return;
+    run('spectate', () => joinKnown('room.spectate', room.code, {
+      source: 'directory',
+      roomInstanceId: room.roomInstanceId,
+    }).catch((err) => {
+      if (err?.code === ERR.ALREADY) {
+        toast(t('你已经是该同盟的博士：先离开同盟，才能以观战身份进入'), 'warn');
+        return;
+      }
+      if (err?.code === ERR.ROOM_NOT_PUBLIC || err?.code === ERR.ROOM_NOT_FOUND || err?.code === ERR.ROOM_FULL) {
+        fetchDirectoryRef.current?.({ manual: true, resetSelectionOnMissing: false });
+      }
+      throw err;
+    }));
+  };
   const join = (c = code) => {
     // `onClick=${join}` hands the click EVENT as the first argument, and a default parameter only applies to
     // `undefined` — codeArg keeps an event target out of the key and falls back to the input field
@@ -864,7 +1038,7 @@ export function LobbyScreen() {
         <${PingPill} ms=${conn.ping} online=${online} />
         <span class="topbar__sep" aria-hidden="true"></span>
         <div class="topbar__tools">
-          <${FriendsDrawerButton} class="lobby-friends" />
+          <${FriendsDrawerButton} class="lobby-friends" iconOnly=${true} />
           <${NoticesButton} />
           <${SettingsButton} class="lobby-settings" variant="secondary" square=${true} />
           <${GuideButton} class="lobby-guide" variant="secondary" square=${true} />
@@ -902,7 +1076,15 @@ export function LobbyScreen() {
     ${allyOpen ? html`<${AllianceSelect} onClose=${() => setAllyOpen(false)} onCreate=${() => create('coop')} difficulty=${shownCoop}
       code=${code} onCode=${(v) => setCode(normalizeCode(v))} codeOk=${codeOk} online=${online && loggedIn} busy=${busy}
       onJoin=${join} onSpectate=${spectate} recent=${recent} marks=${marks} focusKey=${!coarse}
-      testMode=${testMode} asTest=${asTest} onTest=${setAsTest} />` : null}
+      testMode=${testMode} asTest=${asTest} onTest=${setAsTest}
+      createPublic=${createPublic} onCreatePublic=${setCreatePublicPref}
+      directory=${directory} radarLoading=${radarLoading} radarRefreshing=${radarRefreshing} radarStaleError=${radarStaleError}
+      radarSelectedId=${radarSelectedId} onRadarSelect=${setRadarSelectedId}
+      onRadarRefresh=${(opts) => fetchDirectoryRef.current?.(opts)}
+      onJoinDirectoryRoom=${joinDirectoryRoom}
+      onSpectateDirectoryRoom=${spectateDirectoryRoom}
+      versions=${versions}
+      short=${shortScreen} />` : null}
     ${soloOpen ? html`<${ProtocolSelect} roomMode="solo" difficulty=${shownSolo} onDifficulty=${pickDifficulty}
       onClose=${() => setSoloOpen(false)} onCreate=${() => create('solo')} busy=${busy} online=${online}
       testMode=${testMode} asTest=${asTest} onTest=${setAsTest} difficulties=${solo} loading=${versionLoading} failed=${versionFailed}

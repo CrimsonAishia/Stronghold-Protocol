@@ -77,9 +77,10 @@ import { sanitizeVersions, roomVersion, isDefaultVersion, matchFrameVersion, mus
 import { createBakaboxBridge } from './integrations/bakaboxBridge.js';
 import { createSocialService, getSocialService } from './social/service.js';
 import { socialStore, setRoomShare } from './social/store.js';
-import { installSessionName } from './social/sessionName.js';
+import { installSessionName, canPlayOnline } from './social/sessionName.js';
 import { installPresence } from './social/presence.js';
 import { FriendsDrawer } from './ui/friendsDrawer.js';
+import { InviteHost } from './ui/inviteOverlay.js';
 
 const RESTORE_GRACE_MS = 1500;
 const JOIN_DELAY_MS = 350;
@@ -181,7 +182,8 @@ function onWelcome(msg) {
   const name = typeof msg.name === 'string' && msg.name ? msg.name : prev.me.name;
   identity.saveName(name);
   store.set({
-    me: { playerId: msg.playerId ?? null, name, token: typeof msg.token === 'string' ? msg.token : null },
+    me: { playerId: msg.playerId ?? null, name, token: typeof msg.token === 'string' ? msg.token : null, accountId: msg.accountId ?? null },
+    server: { serverId: msg.serverId || null, socialCaps: msg.socialCaps || null },
     // the server's content identity (DESIGN §32): the diagnostics name it (diag.js contentLine)
     content: msg.content && typeof msg.content.vanilla === 'string' ? { vanilla: msg.content.vanilla } : null,
     // how many unofficial plugins it has (P1a — absent: none; content.js fetches the catalogue only when there are some)
@@ -311,6 +313,17 @@ function wireNet() {
   net.on('m.emote', (msg) => {
     store.set((s) => ({ emotes: [...s.emotes.slice(-(EMOTE_KEEP - 1)), { seq: ++seq, playerId: msg.playerId, id: msg.id, at: Date.now() }] }));
   });
+  net.on('room.inviteReceived', (msg) => {
+    if (msg?.invite) getSocialService()?.upsertInvite(msg.invite);
+  });
+  net.on('room.inviteUpdated', (msg) => {
+    const inv = msg?.invite;
+    if (!inv) return;
+    getSocialService()?.upsertInvite(inv);
+    if (inv.status === 'declined' && inv.hostPlayerId === store.get().me?.playerId) {
+      toast(t('好友婉拒了你的同盟邀请'), 'info');
+    }
+  });
 
   // Entering (title → lobby) while already online also needs the deep-link join.
   store.subscribe((s, prev) => {
@@ -375,7 +388,14 @@ function App() {
   const [error, resetError] = useErrorBoundary((err) => console.error('[ui] screen crashed', err));
   const Screen = SCREENS[route] || LobbyScreen;
 
-  const handleJoinFriendRoom = async (code) => {
+  const handleJoinFriendRoom = async (roomShare) => {
+    const code = typeof roomShare === 'string' ? roomShare : roomShare?.code;
+    const origin = typeof roomShare === 'object' && roomShare ? roomShare.origin : null;
+    if (!code) return;
+    if (origin && typeof location !== 'undefined' && location.origin && origin !== location.origin) {
+      toast(t('该好友所在的游戏服务器与当前不同，暂不支持跨服直接加入'), 'warn');
+      return;
+    }
     const s = store.get();
     if (s.room) {
       if (s.room.code !== code) toast(t('你已在其他同盟中，请先离开当前同盟'), 'warn');
@@ -407,6 +427,7 @@ function App() {
     <${LoadoutHost} />
     <${StatsHost} />
     <${VoteOverOverlays} />
+    <${InviteHost} />
     <${FriendsDrawer} service=${getSocialService()} onJoinRoom=${handleJoinFriendRoom} />
   </div>`;
 }
@@ -524,8 +545,8 @@ async function boot() {
     socialStore,
     getShareRoomCode: () => {
       const s = store.get();
-      const soc = socialStore.get();
-      if (!soc.roomShareEnabled || !s.room || s.room.inMatch) return null;
+      if (!s.room || s.room.inMatch || s.room.mode !== 'coop' || s.room.public !== true) return null;
+      if (!canPlayOnline(socialStore.get().selfProfile)) return null;
       return s.room.code || null;
     },
   });

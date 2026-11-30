@@ -261,11 +261,109 @@ export function createBakaboxBridge({
     }
 
     if (disposed || curGen !== generation) return { ok: false, error: 'disposed' };
+    if (rawList && typeof rawList === 'object' && !Array.isArray(rawList)) {
+      if (rawList.ok === false || rawList.success === false) {
+        return {
+          ok: false,
+          error: typeof rawList.error === 'string' && rawList.error ? rawList.error : 'host_error',
+          message: typeof rawList.message === 'string' ? rawList.message : 'Host getFriends failed',
+        };
+      }
+      if (Array.isArray(rawList.friends)) rawList = rawList.friends;
+      else if (Array.isArray(rawList.data)) rawList = rawList.data;
+    }
     if (!Array.isArray(rawList)) {
       return { ok: false, error: 'invalid_response', message: 'Friends response is not an array' };
     }
 
     return { ok: true, data: rawList };
+  }
+
+  function getExtendedCapabilities() {
+    const bb = getHost();
+    const fl = getFlutter();
+    return {
+      ...getCapabilities(),
+      authTicket: !!(bb && typeof bb.getGameAuthTicket === 'function') || !!fl,
+      invites: !!(bb && (typeof bb.getPendingInvites === 'function' || typeof bb.onInviteReceived === 'function')),
+    };
+  }
+
+  async function getGameAuthTicket() {
+    if (disposed) return { ok: false, error: 'disposed' };
+    const curGen = generation;
+    const bb = getHost();
+    const fl = getFlutter();
+
+    let raw;
+    if (bb && typeof bb.getGameAuthTicket === 'function') {
+      const res = await withTimeout(Promise.resolve().then(() => bb.getGameAuthTicket()), timeoutMs, 'getGameAuthTicket');
+      if (res?.ok === false) return res;
+      raw = res?.data !== undefined ? res.data : res;
+    } else if (fl) {
+      const res = await withTimeout(Promise.resolve().then(() => fl.callHandler('getGameAuthTicket')), timeoutMs, 'callHandler(getGameAuthTicket)');
+      if (res?.ok === false) return res;
+      raw = res?.data !== undefined ? res.data : res;
+    } else {
+      return { ok: false, error: 'unsupported', message: 'Auth ticket API not supported by host' };
+    }
+
+    if (disposed || curGen !== generation) return { ok: false, error: 'disposed' };
+    if (raw && typeof raw === 'object' && (raw.success === false || raw.ok === false)) {
+      return {
+        ok: false,
+        error: typeof raw.error === 'string' && raw.error ? raw.error : 'host_error',
+        message: typeof raw.message === 'string' ? raw.message : 'Host getGameAuthTicket failed',
+      };
+    }
+    const ticket = typeof raw === 'string'
+      ? raw.trim()
+      : (typeof raw?.ticket === 'string' ? raw.ticket.trim()
+        : (typeof raw?.authTicket === 'string' ? raw.authTicket.trim()
+          : (typeof raw?.token === 'string' ? raw.token.trim() : '')));
+    if (!ticket) {
+      return { ok: false, error: 'invalid_response', message: 'Auth ticket missing in host response' };
+    }
+    return { ok: true, data: { ticket, raw } };
+  }
+
+  async function getPendingInvites() {
+    if (disposed) return { ok: false, error: 'disposed' };
+    const curGen = generation;
+    const bb = getHost();
+    if (!bb || typeof bb.getPendingInvites !== 'function') {
+      return { ok: false, error: 'unsupported', message: 'Pending invites API not supported by host' };
+    }
+    const res = await withTimeout(Promise.resolve().then(() => bb.getPendingInvites()), timeoutMs, 'getPendingInvites');
+    if (res?.ok === false) return res;
+    const raw = res?.data !== undefined ? res.data : res;
+    if (disposed || curGen !== generation) return { ok: false, error: 'disposed' };
+    const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.invites) ? raw.invites : null);
+    if (!list) return { ok: false, error: 'invalid_response', message: 'Pending invites response is not an array' };
+    return { ok: true, data: list };
+  }
+
+  function onInviteReceived(cb) {
+    if (disposed || typeof cb !== 'function') return () => {};
+    const offs = [];
+    const bb = getHost();
+    if (bb && typeof bb.onInviteReceived === 'function') {
+      try {
+        const off = bb.onInviteReceived((payload) => { if (!disposed) cb(payload); });
+        if (typeof off === 'function') offs.push(off);
+      } catch { /* ignore */ }
+    }
+    if (win && typeof win.addEventListener === 'function') {
+      const onEv = (ev) => { if (!disposed && ev?.detail) cb(ev.detail); };
+      win.addEventListener('bakabox:invite', onEv);
+      offs.push(() => win.removeEventListener('bakabox:invite', onEv));
+    }
+    return () => {
+      while (offs.length > 0) {
+        const off = offs.pop();
+        try { off(); } catch { /* ignore */ }
+      }
+    };
   }
 
   async function touchGame(extra) {
@@ -310,10 +408,14 @@ export function createBakaboxBridge({
   return {
     isHostAvailable,
     getCapabilities,
+    getExtendedCapabilities,
     waitForReady,
     onHostReady,
     getSelfProfile,
     getFriends,
+    getGameAuthTicket,
+    getPendingInvites,
+    onInviteReceived,
     touchGame,
     bumpGeneration,
     dispose,

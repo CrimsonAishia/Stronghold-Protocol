@@ -61,7 +61,8 @@ import { openStats } from './stats.js';
 import { SettingsButton } from '../ui/settings.js';
 import { LoadoutButton } from './loadout.js';
 import { FriendsDrawerButton } from '../ui/friendsDrawer.js';
-import { socialStore, toggleRoomShare } from '../social/store.js';
+import { socialStore } from '../social/store.js';
+import { getSocialService } from '../social/service.js';
 import { PluginTag, VersionTag, isModdedRoom } from '../ui/pluginTag.js';
 import { VersionVote, versionVoteOf } from '../ui/versionVote.js';
 import { VersionPicker } from '../ui/versionPicker.js';
@@ -269,7 +270,7 @@ function CardPicker({ current, list, m, localSkins = {}, onPick, onClose }) {
  * `portraitDefault` the operator's default one (given when an outfit is worn): a picture that fails to load gives way to
  * the next, the last to the avatar frame.
  */
-function SeatCard({ seat, index, room, facts, myId, busy, onAddBot, onRemoveBot, onKick, onInvite, portrait = null, portraitDefault = null, operator = null, onPickCard = null, onSpectate = null, fresh = false }) {
+function SeatCard({ seat, index, room, facts, myId, busy, onAddBot, onRemoveBot, onKick, onInvite, onInviteFriends, hostAvailable = false, portrait = null, portraitDefault = null, operator = null, onPickCard = null, onSpectate = null, fresh = false }) {
   const [badArt, setBadArt] = useState([]);
   const coop = room.mode !== 'solo';
   // the 转场 flash: a seat that turns ready (or becomes the host's), and an AI teammate added while the room is open
@@ -278,15 +279,22 @@ function SeatCard({ seat, index, room, facts, myId, busy, onAddBot, onRemoveBot,
   if (!seat) {
     const canAdd = coop && facts.isHost;
     const invitable = coop && !facts.spectating;
+    const canInviteFriend = invitable && facts.isHost && hostAvailable && typeof onInviteFriends === 'function';
     return html`<article class="seat seat--empty rseat rseat--empty" style=${`--i:${index}`}>
       <span class="rseat__clip" aria-hidden="true"></span>
       <header class="rseat__strip"><i></i><span class="num">P${index + 1}</span></header>
       <div class="rseat__art">
-        ${invitable
-          ? html`<button type="button" class="rseat__invite" onClick=${onInvite} title=${t('复制同盟密钥以邀请队友')}>
-              <span class="rseat__plus" aria-hidden="true"></span><b>${t('邀请')}</b><small>${t('复制同盟密钥以邀请队友')}</small></button>`
-          : html`<span class="rseat__wait"><small>${t('等待博士加入')}</small></span>`}
+        <div class="rseat__empty-actions">
+        ${canInviteFriend
+          ? html`<button type="button" class="rseat__invite" onClick=${onInviteFriends} title=${t('向好友发送同盟邀请')} data-testid="seat-invite-friends">
+              <span class="rseat__plus" aria-hidden="true"></span><b>${t('邀请好友')}</b><small>${t('向好友发送房间邀请')}</small>
+            </button>`
+          : invitable
+            ? html`<button type="button" class="rseat__invite" onClick=${onInvite} title=${t('复制同盟密钥以邀请队友')}>
+                <span class="rseat__plus" aria-hidden="true"></span><b>${t('邀请')}</b><small>${t('复制同盟密钥以邀请队友')}</small></button>`
+            : html`<span class="rseat__wait"><small>${t('等待博士加入')}</small></span>`}
         ${canAdd ? html`<${Button} variant="secondary" size="sm" icon="robot" class="rseat__add" loading=${busy === 'add'} onClick=${onAddBot}>${t('添加 AI 队友')}<//>` : null}
+        </div>
         <span class="rseat__noinfo" aria-hidden="true">NOINFO</span>
       </div>
       <div class="rseat__plate rseat__plate--empty"><span class="seat__state t-dim">${t('空位')}</span></div>
@@ -527,7 +535,6 @@ export function RoomScreen() {
   const myLobby = useStore(lobbyVersion);
   const serverDefault = useStore(serverDefaultVersion);
   const hostAvailable = useStore((s) => s.hostAvailable, Object.is, socialStore);
-  const shareEnabled = useStore((s) => s.roomShareEnabled, Object.is, socialStore);
   const [versionOpen, setVersionOpen] = useState(false);
   const seenVersion = useRef(room ? `${room.code}|${roomVersion(room)}` : '');
   useEffect(() => {
@@ -718,7 +725,6 @@ export function RoomScreen() {
           <span class="rs-clock__ping">${t('当前延迟')}<${PingPill} ms=${conn.ping} online=${online} /></span>
         </div>
         <div class="rs-tools">
-          <${FriendsDrawerButton} class="room-friends" />
           <${Button} variant="secondary" size="sm" square=${true} icon="chart" class="stats-entry" onClick=${openStats} title=${t('统计数据')} aria-label=${t('统计数据')} />
           <${SettingsButton} class="room-settings" variant="secondary" square=${true} />
           <${GuideButton} class="room-guide" variant="secondary" square=${true} />
@@ -726,26 +732,41 @@ export function RoomScreen() {
         <${PluginTag} room=${room} myId=${me.playerId} />
       </div>
       <div class="rs-top__right">
+        <${FriendsDrawerButton} class="room-friends" />
         <${LoadoutButton} from="room" size="md" class="hub-plate hub-plate--loadout rs-loadout room-loadout" label=${t('干员调配')} />
         ${coop ? html`<div class="rs-key">
           <span class="rs-key__k">${t('同盟密钥')}</span>
           <b class="rs-key__code num selectable" aria-label=${t('同盟密钥 {code}', { code: room.code })}>${room.code}</b>
           <button type="button" class="rs-key__copy" onClick=${copy} title=${t('复制密钥')}>${t('复制')}</button>
-          ${hostAvailable ? html`
+          ${facts.isHost ? html`
             <button
               type="button"
-              class=${`rs-key__share${shareEnabled ? ' is-on' : ''}`}
-              onClick=${() => {
-                const next = toggleRoomShare();
-                toast(next ? t('已开启向好友分享房间') : t('已停止向好友分享房间'), 'info');
+              role="switch"
+              aria-checked=${room.public === true ? 'true' : 'false'}
+              class=${`rs-key__public${room.public === true ? ' is-on' : ''}`}
+              disabled=${!online || busy === 'public' || room.inMatch}
+              data-testid="room-public-toggle"
+              onClick=${async () => {
+                const target = room.public !== true;
+                const ok = await run('public', () => net.request('room.setPublic', { public: target }));
+                if (ok) toast(target ? t('已公开到房间雷达') : t('已取消公开房间'), 'info');
               }}
-              title=${shareEnabled ? t('停止向好友分享房间') : t('向好友分享房间')}
-              aria-label=${t('向好友分享房间')}
+              title=${room.public === true ? t('取消在房间雷达中公开') : t('公开到房间雷达，让其他博士可直接加入')}
+              aria-label=${t('公开房间')}
             >
-              <${Icon} name="users" />
-              <span>${shareEnabled ? t('已分享') : t('向好友分享')}</span>
+              <${Icon} name=${room.public === true ? 'eye' : 'key'} />
+              <span>${room.public === true ? t('已公开') : t('公开房间')}</span>
             </button>
-          ` : null}
+          ` : html`
+            <span
+              class=${`rs-key__public is-ro${room.public === true ? ' is-on' : ''}`}
+              title=${t('由创建者设置是否公开')}
+              data-testid="room-public-badge"
+            >
+              <${Icon} name=${room.public === true ? 'eye' : 'key'} />
+              <span>${room.public === true ? t('已公开') : t('非公开')}</span>
+            </span>
+          `}
         </div>` : html`<div class="rs-key rs-key--solo"><${MicroLabel}>SINGLE OPERATOR<//><span>${t('仅限 1 名博士')}</span></div>`}
       </div>
     </header>
@@ -756,7 +777,8 @@ export function RoomScreen() {
         // the player's outfit for that operator (header "Outfits"); null = the default art
         const skin = op ? seatCardSkin(s, op.chess.charId, { myId: me.playerId, localSkins, players: facts.occupied, otherSkins }) : null;
         return html`<${SeatCard} key=${s ? `p${s.playerId}` : `e${i}`} seat=${s} index=${i} room=${room} facts=${facts}
-          myId=${me.playerId} busy=${busy} onAddBot=${addBot} onRemoveBot=${removeBot} onKick=${kick} onInvite=${copy} onSpectate=${spectate}
+          myId=${me.playerId} busy=${busy} onAddBot=${addBot} onRemoveBot=${removeBot} onKick=${kick} onInvite=${copy}
+          onInviteFriends=${() => getSocialService()?.openDrawer()} hostAvailable=${hostAvailable} onSpectate=${spectate}
           portrait=${op ? chessPortraitUrl(data.get('assets'), op.chess, { skin }) : null}
           portraitDefault=${op && skin ? chessPortraitUrl(data.get('assets'), op.chess) : null} operator=${op?.chess} onPickCard=${() => setPicking(true)}
           fresh=${shownRoom.current === room.code} />`;
