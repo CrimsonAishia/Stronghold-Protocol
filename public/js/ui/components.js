@@ -269,8 +269,12 @@ export function BondDisc({
   const [badFrame, setBadFrame] = useState(null);
   const frameUrl = uiUrl(data.get('assets'), key);
   const frame = badFrame === frameUrl ? null : frameUrl;
+  const [frameSize, setFrameSize] = useState(null);
+  // Legacy CDN full rings are cropped to 55px; the release's 77px sprites include transparent padding.
+  const cropped = full && frameSize?.url === frame && frameSize.size === 55;
+  const frameScale = (full ? .815 / .52 : .688 / .52) * (cropped ? 55 / 77 : 1);
   // one sprite draws the ring and, enlarged (bond.css .bond__core::before), the centre plate: 1_1's centre is lit
-  const frameStyle = `--bond-frame: ${frame ? `url("${frame}")` : 'none'}; --bond-frame-size: calc(var(--disc) * ${full ? .815 / .52 : .688 / .52})`;
+  const frameStyle = `--bond-frame: ${frame ? `url("${frame}")` : 'none'}; --bond-frame-size: calc(var(--disc) * ${frameScale})`;
   const stack = layers ?? count;
   const glyph = (name || '?').trim().charAt(0) || '?';
   const Tag = onClick ? 'button' : 'div';
@@ -278,7 +282,10 @@ export function BondDisc({
       class=${cx('bond', 'is-sprite', !frame && 'is-frame-missing', full && 'is-full', progress && !filled && 'is-empty-progress', `bond--${size}`, active && 'is-active', disabled && 'is-disabled', layersDisabled && 'is-frozen', onClick && 'is-clickable', cls)}
       style=${frameStyle} onClick=${onClick} title=${title || name} data-tier=${lit && tier > 0 ? tier : undefined}>
     <span class="bond__disc">
-      ${frame ? html`<img src=${frame} alt="" hidden onError=${() => setBadFrame(frame)} />` : null}
+      ${frame ? html`<img src=${frame} alt="" hidden onLoad=${(e) => {
+        const size = Math.max(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight);
+        if (size > 0) setFrameSize({ url: frame, size });
+      }} onError=${() => setBadFrame(frame)} />` : null}
       <span class="bond__core">
         ${imgOk
           ? html`<img class="bond__icon" src=${icon} alt="" draggable=${false} onError=${() => setBadSrc(icon)} />`

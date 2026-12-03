@@ -263,6 +263,14 @@
 .scard.scard--reg.scard--item .scard__namebar { z-index: 4; }
 .scard.scard--reg.scard--item .scard__name { color: #fff; }
 .scard.scard--reg.scard--item .scard__idesc { display: none; }
+/* Theme documents are optional: keep the cards readable while the prefab is absent or unavailable. */
+.scard.scard--reg.is-fallback .scard__tierbox { left: .06rem; top: .06rem; bottom: auto; }
+.scard.scard--reg.is-fallback .scard__namebar { left: .06rem; right: .06rem; top: auto; bottom: .06rem; min-height: .24rem; }
+.scard.scard--reg.is-fallback .scard__plate { position: static; display: flex; align-items: center; gap: .04rem; min-width: 0; min-height: .24rem; }
+.scard.scard--reg.is-fallback .scard__prof { position: static; flex: none; }
+.scard.scard--reg.is-fallback .scard__name { position: static; display: block; flex: 1; min-width: 0; font-size: .17rem; }
+.scard.scard--reg.is-fallback .scard__bonds { left: .08rem; right: .06rem; top: auto; bottom: .38rem; }
+.scard.scard--reg.is-fallback .scard__itemart { left: 50%; right: auto; top: .32rem; bottom: auto; width: .9rem; height: .9rem; transform: translateX(-50%); }
 .scard.scard--reg .scard__prefab-layer { position: absolute; display: block; pointer-events: none; }
 .scard.scard--reg .scard__prefab-layer > i {
   position: absolute; inset: 0; display: block; background-position: center; background-repeat: no-repeat; background-size: 100% 100%;

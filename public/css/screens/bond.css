@@ -103,9 +103,9 @@
   box-shadow: 0 0 4px rgba(0, 0, 0, .6);
 }
 .bond__ban .icon { width: 80%; height: 80%; }
-/* Keep the 阵容不完整 corner out of the disc's grid, including its CSS-only fallback. */
+/* Anchor the 阵容不完整 fold to the disc's top-right corner, including its CSS-only fallback. */
 .bond__tag {
-  position: absolute; top: calc(var(--disc) * -.27); right: calc(var(--disc) * -.27);
+  position: absolute; top: 0; right: 0;
   width: calc(var(--disc) * .54); height: calc(var(--disc) * .54); pointer-events: none;
   background: var(--tag) center / 100% 100% no-repeat;
 }

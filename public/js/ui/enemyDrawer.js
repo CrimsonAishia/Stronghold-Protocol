@@ -85,12 +85,10 @@ function InfoTab({ pub, priv, onChess, onBond, bandId = null, bandOwner = null, 
     </div>` : null}
     ${stage ? html`<p class="istage"><${Icon} name="rook" />${t('战场：')}<b>${stage.name || stage.id}</b></p>` : null}
     <h4 class="ihead"><span class="sw-sec__name"><i>[</i> ${t('本局禁用干员情况')} <i>]</i></span> <small class="num">${banned.length}</small></h4>
-    <div class=${cx('ibonds', model.regulation && 'ibonds--disc')}>
+    <div class="ibonds">
       ${withBans.length ? withBans.map((b) => {
         const bans = perBond.get(b.bondId) || 0;
-        // [ASSUMED] 规程 draws these bonds as the briefing's grey discs. The chip hooks stay: .ibond, the unclassed name,
-        // .ibond__ban, data-bond.
-        return html`<button key=${b.bondId} type="button" class=${cx('ibond', model.regulation && 'ibond--disc', 'is-off')} data-bond=${b.bondId} onClick=${() => onBond(b.bondId)} title=${briefingBondTip(b.name, stateOf(b.bondId), bans, model.regulation && b.isCore)}>
+        return html`<button key=${b.bondId} type="button" class="ibond is-off" data-bond=${b.bondId} onClick=${() => onBond(b.bondId)} title=${briefingBondTip(b.name, stateOf(b.bondId), bans, model.regulation && b.isCore)}>
           <${BondGlyph} bondId=${b.bondId} /><span>${b.name}</span>
           ${bans ? html`<span class="ibond__ban num" title=${t('该盟约中被禁用的干员数')}><${Icon} name="user" />${bans}</span>` : null}
         </button>`;
