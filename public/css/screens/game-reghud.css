@@ -197,7 +197,8 @@
   width: 1.55rem; height: 1.87rem;
 }
 .scard.scard--reg {
-  /* not clipped: the portrait's overhang (§37.139), the repeat glow (§37.201), 乌萨斯齐心团's tier icon and the TV reach past the box */
+  /* not clipped: the repeat glow (§37.201), 乌萨斯齐心团's tier icon and the TV reach past the box; the portrait
+     stays inside root_char (.scard__artbox) instead of overhanging past the card frame */
   box-sizing: border-box; padding: 0; overflow: visible;
   background: linear-gradient(180deg, #1a2422, #101614);
   border: 1px solid rgba(55, 229, 202, .28);
@@ -220,16 +221,22 @@
   background-repeat: no-repeat; background-size: 100% 100%;
   color: #06281f; font-size: .14rem; font-weight: 700; line-height: 1; letter-spacing: .08em;
 }
-/* The portrait as the official card (and the covenant card) draws it: three quarters of the card's width from the
-   top edge, the face right of centre, the body running under the name bar and fading out. Percentages keep it on
-   the phone's smaller card. */
+/* The portrait follows the official prefab's root_char (152×187) + char_portrait (112×224 at anchoredPosition [87, 123]):
+   clipped strictly inside the card frame so hair/shoulders never protrude past the border, shifted up (-15.78%) past the
+   portrait PNG's top margin and faded smoothly above the name bar. */
+.scard.scard--reg .scard__artbox {
+  position: absolute; inset: 1px .97%; z-index: 1;
+  overflow: hidden; pointer-events: none;
+  -webkit-mask-image: linear-gradient(180deg, #000 50%, transparent 76%);
+  mask-image: linear-gradient(180deg, #000 50%, transparent 76%);
+}
 .scard.scard--reg .scard__art {
-  left: auto; right: -8%; top: 0;
-  width: 74%; height: auto; max-width: none;
+  left: auto; right: -7.24%; top: -15.78%;
+  width: 73.68%; height: auto; max-width: none;
   aspect-ratio: 1 / 2;
   object-fit: cover; object-position: 50% 0;
-  -webkit-mask-image: linear-gradient(180deg, #000 46%, transparent 68%);
-  mask-image: linear-gradient(180deg, #000 46%, transparent 68%);
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 .scard.scard--reg .scard__itemart { top: .34rem; width: .84rem; height: .84rem; }
 .scard.scard--reg .scard__namebar {
