@@ -338,13 +338,14 @@ export function importedPrefabDoc(url) {
 }
 
 /**
- * A same-origin URL for one file of an installed official pack. Null unless it stays under
+ * A same-origin or configured-CDN URL for one file of an installed official pack. Null unless it stays under
  * `/assets/local/<group>/` with no query, hash, or `..` — or, for a group this browser imported, it is one of the
  * pack's own `blob:` URLs.
  * @param {string} group
  * @param {string | { path?: string } | null | undefined} entry
+ * @param {string} [cdnOrigin] the server's optional public-art origin
  */
-export function officialAssetUrl(group, entry) {
+export function officialAssetUrl(group, entry, cdnOrigin = globalThis.__SP_ASSET_CDN__ || '') {
   if (typeof group !== 'string' || !group || group.includes('..') || /[\\?#\s]/.test(group)) return null;
   const path = entry && typeof entry === 'object' ? entry.path : entry;
   if (typeof path !== 'string') return null;
@@ -352,7 +353,9 @@ export function officialAssetUrl(group, entry) {
   if (path.startsWith('blob:')) return IMPORTED_GROUPS.has(group) ? path : null;
   // The server serves the manifest with content-hash segments ('/assets/~<hash>/local/…', shared/assetPaths.js):
   // check the plain path, return the served one.
-  const plain = splitHashedPath(path).path;
+  let servedPath = path;
+  if (cdnOrigin && path.startsWith(cdnOrigin + '/')) servedPath = path.slice(cdnOrigin.length);
+  const plain = splitHashedPath(servedPath).path;
   if (!plain.startsWith('/assets/local/')) return null;
   const prefix = `/assets/local/${group}/`;
   return plain.startsWith(prefix) ? path : null;

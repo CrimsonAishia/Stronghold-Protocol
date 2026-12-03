@@ -97,6 +97,7 @@ import { downloadVoiceLanguages, voiceDownloadStore } from './voiceDownloads.js'
 import { PHASE } from '../../shared/constants.js';
 import { mediaUrl } from './media.js';
 import { unhashedUrl } from '../../shared/assetPaths.js';
+import { cdnAssetPath, unhashedAssetUrl } from './assetCdn.js';
 
 const MAX_VOICES = 8;
 // [ASSUMED] Remake anti-spam intervals, retained at high game speeds; not official audio pool parameters (#680).
@@ -331,7 +332,7 @@ export function unitSoundClass(info) {
 function tokenDieUrl(manifest) {
   const b = manifest?.audio?.sfx?.battle;
   if (typeof b?.tokenDie === 'string') return b.tokenDie;
-  return typeof b?.charDie === 'string' && /b_char_dead\.mp3$/.test(b.charDie) ? unhashedUrl(b.charDie).replace(/b_char_dead\.mp3$/, 'b_char_tokendead.mp3') : null;
+  return typeof b?.charDie === 'string' && /b_char_dead\.mp3$/.test(b.charDie) ? unhashedAssetUrl(b.charDie).replace(/b_char_dead\.mp3$/, 'b_char_tokendead.mp3') : null;
 }
 
 /**
@@ -1438,7 +1439,7 @@ export class AudioManager {
         if (typeof next === 'string' && next !== url) this._play(next, { volume: req.volume, limited: true, unitKey: req.unitKey, pool: req.pool });
         continue;
       }
-      const path = unhashedUrl(url).replace(/^\/assets\/audio\/sfx\//, '');
+      const path = unhashedUrl(cdnAssetPath(url) || url).replace(/^\/assets\/audio\/sfx\//, '');
       const sound = req.pool.sounds?.[path];
       const delay = Math.max(0, sound?.delay || 0);
       const due = req.ctx.currentTime + delay;

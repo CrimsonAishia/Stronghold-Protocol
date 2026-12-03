@@ -8,7 +8,7 @@
 
 - [tools/prepare-release-assets.py](../tools/prepare-release-assets.py)：从完整发布 ZIP 解压 `public/assets/`、`public/fonts/` 及清单，裁剪非中日语音并无损优化 PNG。
 - [tools/asset-split-pack.py](../tools/asset-split-pack.py)：按单包 95 MB 上限切分分包，生成 `manifest.json`，并在 `part.url` 与 `metadata.url` 上附加 `?sha256=<sha256>` 查询参数防止旧缓存命中。
-- [tools/publish-assets.py](../tools/publish-assets.py)：校验本地分包与清单、检查总上传大小上限，并（在显式传入 `--publish` 时）清理 Gitee 旧素材 Release 后发布目标 Release。
+- [tools/publish-assets.py](../tools/publish-assets.py)：校验本地分包与清单、ZIP 内文件与清单引用、必需 metadata 和总上传大小上限，并（在显式传入 `--publish` 时）清理 Gitee 旧素材 Release 后发布目标 Release。
 - [server/http/assetDistribution.js](../server/http/assetDistribution.js)：服务端同源代理 `/api/asset-part/manifest` 与 `/api/asset-part/stream`。
 - [public/js/assetPartDownload.js](../public/js/assetPartDownload.js)：客户端分包下载、SHA-256 校验、断点续传及同版本后台自动修复。
 
@@ -54,7 +54,46 @@ python tools/publish-assets.py <parts-dir> --tag assets-v0.4.1 --publish
    - 若目标 Release 已存在且所有分包、metadata 与 `manifest.json` 完全一致，发布器会清除其余旧素材 Release 并跳过重复上传。
    - 任何列举分页或删除旧 Release 失败都会立即终止，绝不会继续创建或上传。
 
-## 4. 服务端与客户端同版本更新行为
+### 发布前完整性检查
+
+默认预检、`--dry-run` 和正式 `publish()` 都会在任何远程请求之前执行相同校验：
+分包与 metadata 的大小、SHA-256、ZIP 结构及安全路径、跨包重复文件，以及三份素材清单中
+引用文件的存在性和非空大小（包括省略 textures 时的默认 Spine PNG）。
+
+`assets.json` 必须列在 metadata 中；包内有本地美术时必须带 `local-assets.json`，
+有 `public/assets/local/fx/` 时必须带 `local-fx.json`，对应分组不能是空清单。
+旧的手工分包目录缺少这些清单会被拒绝；使用 `--source` 流程会自动生成所需附件。
+校验失败不会列举、删除或上传远程 Release；已有的总空间上限、断点续传与 manifest 最后上传规则保留。
+
+回归测试（Windows 使用 UTF-8 模式，避免终端编码影响日志）：
+
+```bash
+python -X utf8 test/asset-release-integrity.test.py
+python -X utf8 test/publish-assets.test.py
+python -X utf8 test/prepare-release-assets.test.py
+python -X utf8 test/asset-split-pack.test.py
+```
+
+这些检查保证清单与包内容一致；运行时的 CDN 地址处理仍由程序回归测试验证，发布素材不能替代程序升级。
+
+## 4. CDN 部署与素材清单
+
+分包 ZIP 保存 `public/assets/` 和 `public/fonts/` 的文件；三份素材清单作为独立附件发布，并列在
+`manifest.json.metadata` 中。客户端下载分包后把素材写入浏览器缓存，不会把文件解压到服务器。
+CDN 回源读取的是服务器能提供的文件，也不会自动安装发布包。
+
+启用 `SP_ASSET_CDN` 的服务，如果缺少 `data/local-assets.json` 或 `data/local-fx.json`，
+会从当前 `APP_VERSION` 的素材发布读取对应 metadata，校验文件大小和 SHA-256 后提供给页面。
+本地清单优先；远端清单仅补缺失的可选美术清单，不替换游戏数据。已校验内容在内存中复用，
+同版本 metadata 的 SHA 变化时重新读取；上游暂时不可用时保留已有有效清单。
+
+官方主题地址允许同源及配置的 CDN 域名，仍限制在对应的 `/assets/local/<group>/` 下。
+官方主题选择后仍保留 CDN 模型地址，不会误按导入包的相对文件名查找。音效参数匹配先将配置的 CDN 地址还原为素材路径；从另一音效推导备用文件时去掉原文件的哈希，保留 CDN 域名。
+
+浏览器已安装的分包可由 Service Worker 提供素材；仅接入清单不会让 CDN 获得服务器磁盘上不存在的文件。
+需要 CDN 直接分发这些文件时，仍须在回源服务安装对应素材目录。
+
+## 5. 服务端与客户端同版本更新行为
 
 - **服务端缓存（`server/http/assetDistribution.js`）**：冷启动不信任磁盘 `data/asset-manifest.json` 的 `mtime`，总是请求远端 `assets-v${APP_VERSION}/manifest.json`（请求与响应均带 `Cache-Control: no-store`），采用短 TTL（默认 30 秒）、并发请求合并、超时控制与原子写盘。远端暂时不可用或返回版本不匹配清单时，不覆盖有效内存，若有匹配当前 `APP_VERSION` 的上次有效清单则返回并标记 `stale: true`（响应头 `X-Asset-Manifest-Stale: 1`）。`/api/asset-part/stream` 仅对带内容哈希（`?sha256=...` 或 `/~<16hex>/`）的 URL 返回 `immutable`，其余必须 `no-store`。
 - **客户端下载与后台自动修复（`public/js/assetPartDownload.js`）**：

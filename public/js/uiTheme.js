@@ -6,6 +6,7 @@
 // session and says so. The choice itself is `settings.uiTheme` (empty = the built-in 卫戍协议终端).
 
 import { openZip, normalizePackPath } from './assetPack.js';
+import { cdnAssetPath } from './assetCdn.js';
 import {
   BUILTIN_ID, OFFICIAL_PACK_EXT, OFFICIAL_PACK_LIMITS, THEME_LIMITS, applyThemeTo, assessTheme, createVoiceGate,
   emptyCueState, installedOfficialThemes, officialAssetUrl, officialThemeById, setImportedThemeGroup, stepThemeCues,
@@ -203,8 +204,8 @@ export function createThemeLibrary(opts = {}) {
     if (rawChar?.image?.path) {
       const url = urlFor(rawChar.image.path);
       if (url) character = { imageUrl: url, slice: rawChar.image.slice || null, anims: rawChar.anims || null };
-    } else if (rawChar?.spine && typeof rawChar.spine.skel === 'string' && rawChar.spine.skel.startsWith('/')) {
-      // An installed official pack: the skeleton stays its same-origin URL (the battle loader finds the atlas beside it).
+    } else if (rawChar?.spine && cdnAssetPath(rawChar.spine.skel)) {
+      // An installed official pack keeps its same-origin / CDN URL (the battle loader finds the atlas beside it).
       character = {
         spine: {
           skel: rawChar.spine.skel,

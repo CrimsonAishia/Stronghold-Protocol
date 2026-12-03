@@ -125,9 +125,10 @@ export function rewriteManifest(doc, name, index) {
 
 /**
  * The views of one server.
- * @param {{ dataDir: string, index?: ReturnType<typeof import('./assetIndex.js').createAssetIndex> | null, log?: object }} opts
+ * @param {{ dataDir: string, index?: ReturnType<typeof import('./assetIndex.js').createAssetIndex> | null, log?: object,
+ *   assetCdn?: string, fallbackLocal?: (name: string) => Promise<any> }} opts
  */
-export function createManifestViews({ dataDir, index, log = noopLog, assetCdn = '' }) {
+export function createManifestViews({ dataDir, index, log = noopLog, assetCdn = '', fallbackLocal }) {
   const dir = path.resolve(dataDir);
   /** @type {Map<string, { key: string, view: { body: Buffer, hash: string, hashed: number, plain: number } | null, models: string[][] }>} */
   const cache = new Map();
@@ -147,16 +148,18 @@ export function createManifestViews({ dataDir, index, log = noopLog, assetCdn = 
     if (!indexed && !localStat && !assetCdn) return null;
     const file = path.join(dir, name);
     const st = await fsp.stat(file).catch(() => null);
-    if (!st || !st.isFile()) {
+    const remote = !st && assetCdn && name !== 'assets.json' ? await fallbackLocal?.(name) : null;
+    if ((!st || !st.isFile()) && !remote) {
       if (cache.delete(name)) pushModels();
       return null;
     }
-    const key = `${index?.generation || 0}|${st.size}|${st.mtimeMs}|${localStat?.size || 0}|${localStat?.mtimeMs || 0}`;
+    const sourceKey = remote ? `release:${hash16(Buffer.from(JSON.stringify(remote)))}` : `${st.size}|${st.mtimeMs}`;
+    const key = `${index?.generation || 0}|${sourceKey}|${localStat?.size || 0}|${localStat?.mtimeMs || 0}`;
     const hit = cache.get(name);
     if (hit && hit.key === key) return hit.view;
     let doc;
     try {
-      doc = JSON.parse(await fsp.readFile(file, 'utf8'));
+      doc = remote || JSON.parse(await fsp.readFile(file, 'utf8'));
     } catch (e) {
       if (!warned.has(name)) { warned.add(name); log.warn?.(`[assets] data/${name} unreadable (${e?.message || e}); served as it is`); }
       cache.set(name, { key, view: null, models: [] });

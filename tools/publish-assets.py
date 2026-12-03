@@ -7,13 +7,13 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 import sys
 import tempfile
 import time
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 import zipfile
 
 import requests
@@ -117,6 +117,68 @@ def total_upload_bytes(manifest):
     return parts_bytes + metadata_bytes + len(serialize_manifest(manifest))
 
 
+def validate_asset_inventory(directory, manifest, documents):
+    files = {}
+    for part in manifest['parts']:
+        name = f"assets-{part['id']}.zip"
+        try:
+            with zipfile.ZipFile(directory / name) as archive:
+                for entry in archive.infolist():
+                    if entry.is_dir():
+                        continue
+                    rel = entry.filename
+                    parts = PurePosixPath(rel).parts
+                    if (chr(92) in rel or ':' in rel or '..' in parts
+                            or not rel.startswith(('public/assets/', 'public/fonts/'))
+                            or str(PurePosixPath(rel)) != rel
+                            or (entry.external_attr >> 16) & 0o170000 == 0o120000):
+                        raise ValueError(f'unsafe packaged asset: {rel}')
+                    if rel in files:
+                        raise ValueError(f'duplicate packaged asset: {rel}')
+                    files[rel] = entry.file_size
+        except (zipfile.BadZipFile, EOFError) as error:
+            raise ValueError(f'invalid asset ZIP: {name}') from error
+    if not files:
+        raise ValueError('asset ZIPs contain no files')
+    required = {'assets.json'}
+    if any(p.startswith('public/assets/local/fx/') for p in files):
+        required.add('local-fx.json')
+    if any(p.startswith('public/assets/local/') and not p.startswith('public/assets/local/fx/') for p in files):
+        required.add('local-assets.json')
+    missing_metadata = sorted(required - documents.keys())
+    if missing_metadata:
+        raise ValueError(f'missing required metadata: {missing_metadata}')
+    for name, doc in documents.items():
+        if not isinstance(doc, dict):
+            raise ValueError(f'invalid metadata object: {name}')
+        if name != 'assets.json' and (not isinstance(doc.get('groups'), dict) or (name in required and not doc['groups'])):
+            raise ValueError(f'invalid metadata groups: {name}')
+    referenced = set()
+
+    def visit(value):
+        if isinstance(value, str) and value.startswith(('/assets/', '/fonts/')):
+            rel = 'public' + unquote(urlsplit(value).path)
+            parts = PurePosixPath(rel).parts
+            if (chr(92) in rel or ':' in rel or '..' in parts or str(PurePosixPath(rel)) != rel):
+                raise ValueError(f'unsafe asset path: {value}')
+            referenced.add(rel)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+        elif isinstance(value, dict):
+            skeleton = value.get('skel')
+            if isinstance(skeleton, str) and skeleton.endswith('.skel') and not value.get('textures'):
+                visit(skeleton[:-5] + '.png')
+            for child in value.values():
+                visit(child)
+
+    for doc in documents.values():
+        visit(doc)
+    missing = sorted(rel for rel in referenced if not files.get(rel))
+    if missing:
+        raise ValueError(f'missing packaged assets ({len(missing)}): {missing[:5]}')
+
+
 def validate_local_release(directory, tag, manifest, max_total_bytes=MAX_TOTAL_BYTES):
     if not is_asset_release_tag(tag):
         raise ValueError(f'invalid release tag (expected assets-v<version>): {tag}')
@@ -153,6 +215,7 @@ def validate_local_release(directory, tag, manifest, max_total_bytes=MAX_TOTAL_B
         part['sha256'] = sha
         part['url'] = f'https://gitee.com/{OWNER}/{REPO}/releases/download/{quote(tag, safe="")}/{name}?sha256={sha}'
     metadata = manifest.get('metadata', [])
+    documents = {}
     if not isinstance(metadata, list):
         raise ValueError('invalid metadata list')
     for item in metadata:
@@ -173,11 +236,16 @@ def validate_local_release(directory, tag, manifest, max_total_bytes=MAX_TOTAL_B
         expected_bytes = item.get('bytes')
         if not isinstance(expected_bytes, int) or isinstance(expected_bytes, bool) or size < 1 or size != expected_bytes or digest_file(path) != sha:
             raise ValueError(f'metadata size or SHA-256 mismatch: {name}')
+        try:
+            documents[name] = json.loads(path.read_text(encoding='utf-8-sig'))
+        except (ValueError, UnicodeError) as error:
+            raise ValueError(f'invalid metadata JSON: {name}') from error
         item['sha256'] = sha
         item['url'] = f'https://gitee.com/{OWNER}/{REPO}/releases/download/{quote(tag, safe="")}/{name}?sha256={sha}'
     total_bytes = total_upload_bytes(manifest)
     if total_bytes > max_total_bytes:
         raise ValueError(f'total upload size ({total_bytes} bytes) exceeds limit ({max_total_bytes} bytes)')
+    validate_asset_inventory(directory, manifest, documents)
     return manifest
 
 
@@ -491,6 +559,7 @@ def format_local_plan(directory, tag, manifest, max_total_bytes):
         f"本地目录：{directory}\n"
         f"分包数量：{len(manifest['parts'])}（{parts_bytes} 字节）\n"
         f"元数据文件：{len(meta)}（{meta_bytes} 字节）\n"
+        "包内引用与必需清单校验通过\n"
         f"清单大小：{manifest_len} 字节\n"
         f"总上传大小：{total} / {max_total_bytes} 字节"
     )

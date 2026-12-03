@@ -16,7 +16,8 @@ though the official default skin `ac_n_initial` has the same name. The official 
 Nothing in a pack is read as CSS, HTML or script. An imported path is never fetched: no `http`, no `..`, no
 absolute path. Images and audio become `blob:` URLs. `cssUrl` still accepts `blob:` only. The page's CSP
 already allows `blob:` for images and media. An installed official pack is the exception: its files are read
-from `/assets/local/themes/<id>/` on this origin. The skeleton stays that URL, because pixi-spine finds the
+from `/assets/local/themes/<id>/` on this origin or the configured `SP_ASSET_CDN` origin. The group boundary is
+still checked; other origins are refused. The skeleton stays that URL, because pixi-spine finds the
 atlas beside it. [ASSUMED]
 
 ## Pack

@@ -2,6 +2,7 @@
 // to bypass browser CORS / CSP limitations while keeping verified SHA-256 integrity on the client.
 
 import fsPromises from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -101,6 +102,8 @@ export function createAssetDistribution({
   let diskBootstrapped = false;
   let inFlight = null;
   let tmpSeq = 0;
+  const metadataCache = new Map();
+  const metadataPending = new Map();
 
   async function readDiskFallback() {
     if (diskBootstrapped) return;
@@ -188,6 +191,43 @@ export function createAssetDistribution({
     return inFlight;
   }
 
+  // Release ZIPs install art in the browser, not on the host. A CDN host with no local extraction still needs
+  // the release's optional-art lists so the UI can discover those already downloaded files.
+  async function resolveMetadata(name) {
+    if (name !== 'local-assets.json' && name !== 'local-fx.json') return null;
+    const resolved = await resolveManifest();
+    const previous = metadataCache.get(name);
+    if (!resolved.ok) return previous?.data || null;
+    const item = resolved.data.metadata?.find(entry => entry.name === name);
+    if (!item) return null;
+    if (previous?.sha256 === item.sha256) return previous.data;
+    if (metadataPending.has(name)) return metadataPending.get(name);
+    const request = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
+      try {
+        const response = await doFetch(item.url, { cache: 'no-store', redirect: 'follow', signal: controller.signal });
+        if (!response?.ok) return previous?.data || null;
+        const body = Buffer.from(await response.arrayBuffer());
+        if (body.length !== item.bytes || createHash('sha256').update(body).digest('hex') !== item.sha256.toLowerCase()) {
+          return previous?.data || null;
+        }
+        const data = JSON.parse(body.toString('utf8'));
+        if (!data || typeof data !== 'object' || !data.groups || typeof data.groups !== 'object' || Array.isArray(data.groups)) {
+          return previous?.data || null;
+        }
+        metadataCache.set(name, { sha256: item.sha256, data });
+        return data;
+      } catch {
+        return previous?.data || null;
+      } finally {
+        clearTimeout(timer);
+      }
+    })().finally(() => metadataPending.delete(name));
+    metadataPending.set(name, request);
+    return request;
+  }
+
   async function handleAssetManifest(req, res) {
     const result = await resolveManifest();
     if (result.ok) {
@@ -266,6 +306,7 @@ export function createAssetDistribution({
     handleAssetManifest,
     handleAssetStream,
     resolveManifest,
+    resolveMetadata,
   };
 }
 
@@ -273,3 +314,4 @@ const defaultDistribution = createAssetDistribution();
 
 export const handleAssetManifest = defaultDistribution.handleAssetManifest;
 export const handleAssetStream = defaultDistribution.handleAssetStream;
+export const resolveAssetMetadata = defaultDistribution.resolveMetadata;
