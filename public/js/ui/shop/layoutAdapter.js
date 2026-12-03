@@ -28,9 +28,16 @@ export function createMeasure() {
   };
 }
 
-function writeBack(node, box, parentW, parentH) {
+function writeBack(node, box, parentBox) {
   if (!node || !box) return;
+  const parentW = parentBox.w, parentH = parentBox.h;
   const rect = node.rect || (node.rect = {});
+  const layout = parentBox.node?.layout;
+  // LayoutGroup drives both anchors to the top-left, including on axes whose size it does not control.
+  // Keep that basis on write-back so a later refresh does not subtract the parent span from sizeDelta again.
+  if ((layout?.axis === 'h' || layout?.axis === 'v') && !node.element?.ignore) {
+    rect.anchors = { min: [0, 1], max: [0, 1] };
+  }
   const anchors = rect.anchors || { min: [0.5, 0.5], max: [0.5, 0.5] };
   const min = anchors.min || [0.5, 0.5];
   const max = anchors.max || [0.5, 0.5];
@@ -59,7 +66,7 @@ export function layoutScene(panelRoot, opts = {}) {
   const panelBox = result.box.children[0];
   if (panelBox) {
     const walk = (box, parentBox) => {
-      writeBack(box.node, box, parentBox.w, parentBox.h);
+      writeBack(box.node, box, parentBox);
       for (const child of box.children || []) walk(child, box);
     };
 

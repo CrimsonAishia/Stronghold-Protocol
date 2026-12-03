@@ -269,6 +269,8 @@ public/assets/ ─────────▶ public/js/render/, public/js/audio
   three documents, or on any failure, the DOM bar renders. An imported official pack contributes the
   same group entries with blob URLs, so its documents are read from the page's stored bytes (the CSP's `connect-src`
   `'self'` forbids fetching a blob).
+  `ui/shop/layoutAdapter.js` writes LayoutGroup-driven children back with top-left anchors so repeated private-state
+  updates keep card geometry stable; `test/ui/shop-layout-repeat.test.js` covers freeze/refresh and changed slot counts.
 - **Languages.** Chinese is the source language; every other language is a pack — `public/i18n/<code>.json` (UI
   strings) and optionally `data/i18n/<code>.json` (game texts), listed by the server at `/packs/index.json`
   (`server/packs.js`; PACKS.md). The English game texts come from the official EN client (`tools/build-i18n.mjs` →
