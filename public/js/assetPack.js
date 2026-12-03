@@ -625,7 +625,7 @@ export function cacheUrlsFor(url) {
 }
 
 // Release parts are authenticated by the downloader before their entries reach this cache.
-export async function importReleaseAssetPart(data, cachesApi = globalThis.caches, version, { signal, onProgress } = {}) {
+export async function importReleaseAssetPart(data, cachesApi = globalThis.caches, version, { signal, onProgress, onZip } = {}) {
   const checkAborted = () => {
     if (signal?.aborted) throw new DOMException('Paused', 'AbortError');
   };
@@ -634,6 +634,7 @@ export async function importReleaseAssetPart(data, cachesApi = globalThis.caches
   const zip = await openZip(data);
   checkAborted();
   if (!zip.ok) throw new Error('素材分包不是有效的 zip');
+  onZip?.(zip);
 
   const importable = [];
   let bytesTotal = 0;
@@ -675,6 +676,7 @@ export async function importReleaseAssetPart(data, cachesApi = globalThis.caches
 
 const idleState = () => ({
   phase: 'idle',
+  substage: null,
   total: 0,
   done: 0,
   accepted: 0,
@@ -696,6 +698,7 @@ export function createAssetImport({
 } = {}) {
   let state = idleState();
   let phase = 'idle';
+  let substage = null;
   let error = null;
   let total = 0;
   let done = 0;
@@ -711,7 +714,7 @@ export function createAssetImport({
   const listeners = new Set();
 
   const snapshot = () => ({
-    phase, total, done, accepted, rejected, skipped, failed, unsupported, error, rejectedEntries: lastRejectedEntries,
+    phase, substage, total, done, accepted, rejected, skipped, failed, unsupported, error, rejectedEntries: lastRejectedEntries,
   });
 
   const publish = (force = false) => {
@@ -736,8 +739,10 @@ export function createAssetImport({
 
   const readManifest = (url, optional) => readServedManifest(doFetch, url, optional);
 
-  async function loadZip(data, releaseVersion) {
-    const zip = await openZip(data);
+  async function loadZip(data, releaseVersion, openedZip = null) {
+    const zip = openedZip?.ok && Array.isArray(openedZip.entries) && typeof openedZip.read === 'function'
+      ? openedZip
+      : await openZip(data);
     if (!zip.ok) throw Object.assign(new Error('bad-zip'), { code: 'bad-zip' });
     const releaseCache = releaseVersion && cachesApi?.open
       ? await cachesApi.open(releaseAssetCache(releaseVersion)) : null;
@@ -754,7 +759,8 @@ export function createAssetImport({
         path,
         read: async () => {
           try {
-            if (releaseCache && pathCounts.get(path) === 1 && /^public\/(?:assets|fonts)\//.test(path)) {
+            // Deflated entries were already inflated into releaseCache; stored entries are cheaper to slice in memory.
+            if (releaseCache && entry.method !== 0 && pathCounts.get(path) === 1 && /^public\/(?:assets|fonts)\//.test(path)) {
               const response = await releaseCache.match('/' + path.slice('public/'.length));
               if (response) return { ok: true, bytes: new Uint8Array(await response.arrayBuffer()) };
             }
@@ -798,6 +804,7 @@ export function createAssetImport({
     const storedPaths = new Set();
     const rejectedEntries = [];
     phase = 'reading';
+    substage = 'reading_manifests';
     error = null;
     total = 0;
     done = 0;
@@ -807,28 +814,31 @@ export function createAssetImport({
     failed = 0;
     unsupported = 0;
     publish(true);
+    let finalPhase = null;
     try {
       const assets = await readManifest('/data/assets.json', false);
       const local = await readManifest('/data/local-assets.json', true);
       const fx = await readManifest('/data/local-fx.json', true);
-      if (cancelFlag) { phase = 'cancelled'; return; }
+      if (cancelFlag) { finalPhase = 'cancelled'; return; }
       const badLocal = (m) => m !== null && (!m || typeof m !== 'object' || Array.isArray(m) || !m.groups);
       if (!assets || typeof assets !== 'object' || Array.isArray(assets) || badLocal(local) || badLocal(fx)) {
         throw Object.assign(new Error('manifest'), { code: 'manifest' });
       }
       const plan = planFromManifests(assets, mergeLocalManifests(local, fx));
+      substage = 'loading_zip';
+      publish(true);
       let list;
-      if (source?.type === 'zip') list = await loadZip(source.data, source.releaseVersion);
+      if (source?.type === 'zip') list = await loadZip(source.data, source.releaseVersion, source.openedZip);
       else if (source?.type === 'files') list = await loadFiles(source.files);
       else throw Object.assign(new Error('source'), { code: 'unknown' });
       if (list.length > MAX_ZIP_ENTRIES) throw Object.assign(new Error('source'), { code: 'unknown' });
-      if (cancelFlag) { phase = 'cancelled'; return; }
+      if (cancelFlag) { finalPhase = 'cancelled'; return; }
 
       const prefix = detectAssetPrefix(list.map((entry) => entry.path), plan.rels);
       const packByRel = new Map();
       if (!prefix) {
         skipped += list.length;
-        phase = 'empty';
+        finalPhase = 'empty';
         return;
       }
       for (const entry of list) {
@@ -846,6 +856,7 @@ export function createAssetImport({
 
       total = packByRel.size;
       phase = 'importing';
+      substage = 'verifying';
       publish(true);
       const outcome = new Set();
       const reads = new Map();
@@ -960,21 +971,26 @@ export function createAssetImport({
         for (const rel of packByRel.keys()) if (!outcome.has(rel)) settle(rel, 'skipped');
       }
 
-      if (cancelFlag) phase = 'cancelled';
-      else if (accepted > 0 && rejected === 0 && failed === 0) phase = 'complete';
-      else if (accepted === 0 && rejected === 0 && failed === 0) phase = 'empty';
-      else phase = 'partial';
+      if (cancelFlag) finalPhase = 'cancelled';
+      else if (accepted > 0 && rejected === 0 && failed === 0) finalPhase = 'complete';
+      else if (accepted === 0 && rejected === 0 && failed === 0) finalPhase = 'empty';
+      else finalPhase = 'partial';
     } catch (cause) {
-      if (cancelFlag) phase = 'cancelled';
+      if (cancelFlag) finalPhase = 'cancelled';
       else {
-        phase = 'error';
+        finalPhase = 'error';
         error = cause?.code === 'bad-zip' || cause?.code === 'manifest' ? cause.code : 'unknown';
       }
     } finally {
       // before the end is published: the dialog's count and the download queue read the index as the import ends
       if (cache && storedPaths.size) {
+        substage = 'writing_index';
+        publish(true);
         try { await addImportedPaths(cache, storedPaths); } catch { /* the entries stay; Cache.keys() may still list them */ }
       }
+      if (cancelFlag) phase = 'cancelled';
+      else if (finalPhase) phase = finalPhase;
+      substage = null;
       lastStoredPaths = [...storedPaths];
       lastRejectedEntries = [...rejectedEntries];
       publish(true);

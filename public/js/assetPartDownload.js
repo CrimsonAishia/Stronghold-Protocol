@@ -452,6 +452,8 @@ export async function checkAssetReadiness({
 
 /**
  * Multi-part asset downloader state machine with throughput monitoring and SHA-256 verification.
+ * @param {object} [options]
+ * @param {number} [options.maxStagedBytes] In-memory ZIP residency byte budget (active downloads, unstaged fallback queue, and active import). Persisted staged ZIPs in Cache Storage release their memory reservation immediately.
  */
 export function createAssetPartDownloader({
   version = APP_VERSION,
@@ -881,6 +883,7 @@ export function createAssetPartDownloader({
     checkProgress: null,
     checkSlow: false,
     importProgress: null,
+    finalizingStage: null,
     error: null,
     errorCode: null,
     errorStage: null,
@@ -1629,6 +1632,7 @@ export function createAssetPartDownloader({
       errorCode: null,
       errorStage: null,
       checkSlow: false,
+      finalizingStage: null,
       extractSpeed: 0,
       extractSpeedText: '',
       statusText: '正在获取下载清单…',
@@ -1808,10 +1812,16 @@ export function createAssetPartDownloader({
         } else if (state.importProgress) {
           const ip = state.importProgress;
           const stageLabel = ip.stage === 'reading_zip' ? '正在读取压缩目录…'
-            : ip.stage === 'manifest' ? '正在校验清单与映射…'
+            : ip.stage === 'manifest_prepare' ? '正在准备清单校验…'
+            : ip.stage === 'manifest' ? (ip.total > 0 ? `正在校验清单与写入缓存（${ip.done} / ${ip.total} 个文件）` : '正在校验清单与写入缓存…')
+            : ip.stage === 'saving_cache' ? '正在保存缓存索引…'
             : ip.stage === 'committing' ? '正在保存安装记录…'
-            : ip.total > 0 ? `正在解压 ${ip.percent ?? 0}%（${ip.done} / ${ip.total}）` : '正在解压…';
+            : ip.total > 0 ? `正在解压写入 ${ip.percent ?? 0}%（${ip.done} / ${ip.total} 个文件）` : '正在解压写入…';
           setState({ statusText: `分包 #${ip.partIndex}：${stageLabel}` });
+        } else if (state.finalizingStage === 'worker') {
+          setState({ statusText: '正在启用本地素材服务…' });
+        } else if (state.finalizingStage === 'credential') {
+          setState({ statusText: '正在提交安装凭据…' });
         } else if (state.completedParts === state.totalParts) {
           setState({ statusText: '正在完成素材导入…' });
         } else {
@@ -1907,22 +1917,29 @@ export function createAssetPartDownloader({
       const deviceMem = Number(globalThis.navigator?.deviceMemory);
       const detectedLowMemory = lowMemory || (Number.isFinite(deviceMem) && deviceMem > 0 && deviceMem <= 2);
       const maxPartBytes = Math.max(...allParts.map((p) => p.bytes || 0), 0);
-      const byteBudget = Number.isFinite(maxStagedBytes)
+      const hasExplicitMemoryBudget = Number.isFinite(maxStagedBytes);
+      // maxStagedBytes bounds in-memory ZIP buffers (active downloads + unstaged queue + active import).
+      const memoryByteBudget = hasExplicitMemoryBudget
         ? Math.max(1, maxStagedBytes)
         : Math.max(1024, 2 * maxPartBytes);
       let maxConcurrency = detectedLowMemory ? 1 : 2;
-      const MAX_IN_MEMORY_PARTS = detectedLowMemory ? 1 : 2;
+      const MAX_UNSTAGED_IN_MEMORY_PARTS = detectedLowMemory ? 1 : 2;
 
       const downloadQueue = [...remainingParts];
       const readyToImportQueue = [];
       const activeTasks = new Set();
       const openedStagingCache = cachesApi?.open ? await cachesApi.open(`sp-asset-parts-download-${version}`).catch(() => null) : null;
-      const stagingCache = openedStagingCache?.delete ? openedStagingCache : null;
+      const stagingCache = openedStagingCache?.put && openedStagingCache?.match && openedStagingCache?.delete
+        ? openedStagingCache
+        : null;
+      let stagingAvailable = !!stagingCache;
       let isImporting = false;
       let importTask = Promise.resolve();
       let importError = null;
-      let reservedBytes = 0;
+      let inMemoryBytes = 0;
       let inMemoryCount = 0;
+      let importHoldsMemory = false;
+      let importWaitingForMemory = false;
       const slotResolvers = [];
 
       notifyImportSlot = () => {
@@ -1950,12 +1967,28 @@ export function createAssetPartDownloader({
         }
       };
 
-      const canReserveFor = (part) => {
+      const effectiveByteBudget = () => (
+        !stagingAvailable && detectedLowMemory && !hasExplicitMemoryBudget
+          ? Math.max(1024, maxPartBytes)
+          : memoryByteBudget
+      );
+      const maxInMemoryPartsCap = () => (
+        stagingAvailable ? (maxConcurrency + 1) : MAX_UNSTAGED_IN_MEMORY_PARTS
+      );
+
+      const canReserveDownload = (part) => {
         if (activeTasks.size >= maxConcurrency) return false;
-        if (activeTasks.size === 0 && readyToImportQueue.length === 0 && !isImporting) return true;
-        if (inMemoryCount >= MAX_IN_MEMORY_PARTS && !stagingCache) return false;
-        if (inMemoryCount + activeTasks.size >= MAX_IN_MEMORY_PARTS + maxConcurrency) return false;
-        if (reservedBytes + (part.bytes || 0) > byteBudget) return false;
+        if (importWaitingForMemory) return false;
+        if (inMemoryCount === 0 && activeTasks.size === 0 && readyToImportQueue.length === 0 && !isImporting) return true;
+        if (inMemoryCount >= maxInMemoryPartsCap()) return false;
+        if (inMemoryBytes + (part.bytes || 0) > effectiveByteBudget()) return false;
+        return true;
+      };
+
+      const canReserveImport = (part) => {
+        if (activeTasks.size === 0 && !importHoldsMemory) return true;
+        if (inMemoryCount >= maxInMemoryPartsCap()) return false;
+        if (inMemoryBytes + (part.bytes || 0) > effectiveByteBudget()) return false;
         return true;
       };
 
@@ -1965,31 +1998,60 @@ export function createAssetPartDownloader({
         try {
           while (readyToImportQueue.length > 0 && !paused && !importError) {
             const item = readyToImportQueue.shift();
-            const { part, partIndex, reserved } = item;
-            let holdsMemory = !!item.zipData;
+            const { part, partIndex } = item;
+            let zipData = item.zipData;
+            let holdsMemory = !!zipData;
+            let importReservedBytes = holdsMemory ? (item.reservedBytes || 0) : 0;
+            if (holdsMemory) importHoldsMemory = true;
             notifyImportSlot();
             try {
-              let zipData = item.zipData;
               const alreadyVerified = !!zipData && item.verifiedInRun === true &&
                 zipData === item.verifiedRef && zipData.byteLength === item.verifiedSize;
 
               if (!zipData) {
+                while (!canReserveImport(part) && !paused && !importError && !controller?.signal?.aborted) {
+                  importWaitingForMemory = true;
+                  const slotWait = waitForImportSlot();
+                  const racers = [slotWait, ...activeTasks];
+                  try {
+                    await Promise.race(racers);
+                  } finally {
+                    slotWait.cancel();
+                    importWaitingForMemory = false;
+                  }
+                }
+                if (paused || importError || controller?.signal?.aborted) {
+                  throw new DOMException('Paused', 'AbortError');
+                }
+                importReservedBytes = part.bytes || 0;
+                inMemoryBytes += importReservedBytes;
+                inMemoryCount++;
+                holdsMemory = true;
+                importHoldsMemory = true;
                 const saved = await stagingCache.match(stagingUrl(part, reinstall));
                 if (!saved) throw new Error(`分包 ${part.id} 暂存已丢失，请重试`);
                 zipData = new Uint8Array(await saved.arrayBuffer());
               }
 
-              if (!alreadyVerified && part.sha256) {
-                const tSha0 = nowMs();
-                const actualSha = await computeSha256(zipData);
-                const shaMs = nowMs() - tSha0;
-                if (actualSha.toLowerCase() !== part.sha256.toLowerCase()) {
-                  updatePart(partIndex, { status: 'error', stage: 'error', error: 'SHA-256 校验失败' });
+              if (!alreadyVerified) {
+                if (Number.isFinite(part.bytes) && part.bytes > 0 && zipData.byteLength !== part.bytes) {
+                  if (stagingCache?.delete) await stagingCache.delete(stagingUrl(part, reinstall)).catch(() => {});
+                  updatePart(partIndex, { status: 'error', stage: 'error', error: '文件大小校验失败' });
                   throw Object.assign(new Error(`分包 ${part.id} 校验失败，文件可能已损坏，请重试`), { errorCode: 'corrupt' });
                 }
-                const curPart = state.parts.find((p) => p.index === partIndex);
-                if (curPart) {
-                  updatePart(partIndex, { timings: { ...curPart.timings, shaMs: (curPart.timings?.shaMs || 0) + shaMs } });
+                if (part.sha256) {
+                  const tSha0 = nowMs();
+                  const actualSha = await computeSha256(zipData);
+                  const shaMs = nowMs() - tSha0;
+                  if (actualSha.toLowerCase() !== part.sha256.toLowerCase()) {
+                    if (stagingCache?.delete) await stagingCache.delete(stagingUrl(part, reinstall)).catch(() => {});
+                    updatePart(partIndex, { status: 'error', stage: 'error', error: 'SHA-256 校验失败' });
+                    throw Object.assign(new Error(`分包 ${part.id} 校验失败，文件可能已损坏，请重试`), { errorCode: 'corrupt' });
+                  }
+                  const curPart = state.parts.find((p) => p.index === partIndex);
+                  if (curPart) {
+                    updatePart(partIndex, { timings: { ...curPart.timings, shaMs: (curPart.timings?.shaMs || 0) + shaMs } });
+                  }
                 }
               }
 
@@ -2014,6 +2076,7 @@ export function createAssetPartDownloader({
                 currentPartId: part.id,
                 currentPartIndex: partIndex,
                 importingIndex: partIndex,
+                finalizingStage: null,
                 importProgress: {
                   partId: part.id,
                   partIndex,
@@ -2023,6 +2086,7 @@ export function createAssetPartDownloader({
                   bytesDone: 0,
                   bytesTotal: 0,
                   percent: null,
+                  importPercent: 0,
                   speed: 0,
                   speedText: '',
                 },
@@ -2031,14 +2095,18 @@ export function createAssetPartDownloader({
               refreshStatusText();
               emit();
 
+              let openedZip = null;
               const releasePaths = importer ? [] : await importReleaseAssetPart(zipData, cachesApi, version, {
                 signal: controller.signal,
+                onZip: (z) => { openedZip = z; },
                 onProgress: (p) => {
                   if (paused || controller?.signal?.aborted) return;
                   const extractPercent = p.bytesTotal > 0
                     ? Math.min(100, Math.floor((p.bytesDone / p.bytesTotal) * 100))
                     : (p.total > 0 ? Math.min(100, Math.floor((p.done / p.total) * 100)) : null);
-                  const importPercent = extractPercent == null ? 0 : Math.min(90, Math.floor(extractPercent * 0.9));
+                  const importPercent = p.stage === 'reading_zip'
+                    ? 0
+                    : (extractPercent == null ? 0 : Math.min(45, Math.floor(extractPercent * 0.45)));
                   const spd = p.bytesDone > 0 ? updateExtractThroughput(p.bytesDone) : state.extractSpeed;
                   updatePart(partIndex, {
                     status: 'importing',
@@ -2060,6 +2128,7 @@ export function createAssetPartDownloader({
                       bytesDone: p.bytesDone,
                       bytesTotal: p.bytesTotal,
                       percent: extractPercent,
+                      importPercent,
                       speed: spd,
                       speedText: spd > 0 ? `${formatBytes(spd)}/s` : '',
                     },
@@ -2074,20 +2143,22 @@ export function createAssetPartDownloader({
 
               const tManifest0 = nowMs();
               const hasRelease = releasePaths.length > 0;
+              const baseImportPct = hasRelease ? 45 : 0;
               updatePart(partIndex, {
-                stage: 'manifest',
-                importPercent: hasRelease ? 90 : 0,
+                stage: 'manifest_prepare',
+                importPercent: baseImportPct,
               });
               setState({
                 importProgress: {
                   partId: part.id,
                   partIndex,
-                  stage: 'manifest',
+                  stage: 'manifest_prepare',
                   done: 0,
                   total: 0,
                   bytesDone: 0,
                   bytesTotal: 0,
                   percent: null,
+                  importPercent: baseImportPct,
                   speed: state.extractSpeed,
                   speedText: state.extractSpeedText,
                 },
@@ -2095,11 +2166,69 @@ export function createAssetPartDownloader({
               refreshStatusText();
               emit();
 
+              let lastSubstage = null;
               const unsubscribeImport = importEngine.subscribe?.((progress) => {
                 if (paused || controller?.signal?.aborted) return;
-                if (progress.total > 0) {
+                if (['complete', 'empty', 'partial', 'error', 'cancelled'].includes(progress.phase)) return;
+                if (progress.phase === 'reading') {
+                  if (progress.substage && progress.substage !== lastSubstage) {
+                    lastSubstage = progress.substage;
+                    updatePart(partIndex, {
+                      stage: 'manifest_prepare',
+                      importPercent: baseImportPct,
+                    });
+                    setState({
+                      importProgress: {
+                        partId: part.id,
+                        partIndex,
+                        stage: 'manifest_prepare',
+                        done: 0,
+                        total: 0,
+                        bytesDone: 0,
+                        bytesTotal: 0,
+                        percent: null,
+                        importPercent: baseImportPct,
+                        speed: state.extractSpeed,
+                        speedText: state.extractSpeedText,
+                      },
+                    });
+                    refreshStatusText();
+                    emitThrottled(true);
+                  }
+                  return;
+                }
+                if (progress.phase === 'importing' && progress.substage === 'writing_index') {
+                  lastSubstage = 'writing_index';
+                  updatePart(partIndex, {
+                    stage: 'saving_cache',
+                    manifestDone: progress.done,
+                    manifestTotal: progress.total,
+                    manifestPercent: progress.total > 0 ? 100 : 0,
+                    importPercent: 93,
+                  });
+                  setState({
+                    importProgress: {
+                      partId: part.id,
+                      partIndex,
+                      stage: 'saving_cache',
+                      done: progress.done,
+                      total: progress.total,
+                      bytesDone: 0,
+                      bytesTotal: 0,
+                      percent: 100,
+                      importPercent: 93,
+                      speed: state.extractSpeed,
+                      speedText: state.extractSpeedText,
+                    },
+                  });
+                  refreshStatusText();
+                  emitThrottled(true);
+                  return;
+                }
+                if ((progress.phase === undefined || progress.phase === 'importing') && progress.total > 0) {
+                  if (lastSubstage === 'writing_index') return;
                   const mPct = Math.min(100, Math.floor((progress.done / progress.total) * 100));
-                  const iPct = hasRelease ? Math.min(99, 90 + Math.floor(mPct * 0.09)) : Math.min(99, mPct);
+                  const iPct = hasRelease ? Math.min(90, 45 + Math.floor(mPct * 0.45)) : Math.min(90, Math.floor(mPct * 0.9));
                   updatePart(partIndex, {
                     stage: 'manifest',
                     manifestDone: progress.done,
@@ -2117,22 +2246,25 @@ export function createAssetPartDownloader({
                       bytesDone: 0,
                       bytesTotal: 0,
                       percent: mPct,
+                      importPercent: iPct,
                       speed: state.extractSpeed,
                       speedText: state.extractSpeedText,
                     },
                   });
                   refreshStatusText();
-                  emitThrottled(progress.done === progress.total);
+                  emitThrottled(progress.done === 0 || progress.done === progress.total);
                 }
               });
               try {
                 await importEngine.start({
                   type: 'zip',
                   data: zipData,
+                  ...(openedZip ? { openedZip } : {}),
                   ...(!importer ? { releaseVersion: version } : {}),
                   signal: controller.signal,
                 });
               } finally {
+                openedZip = null;
                 unsubscribeImport?.();
               }
               if (paused || controller?.signal?.aborted) throw new DOMException('Paused', 'AbortError');
@@ -2153,6 +2285,24 @@ export function createAssetPartDownloader({
                   const rejected = (typeof importEngine.getRejected === 'function' ? importEngine.getRejected() : null) ||
                     importState.rejectedEntries || [];
                   if (rejected.length > 0 && (importState.accepted > 0 || releasePaths.length > 0)) {
+                    updatePart(partIndex, { stage: 'saving_cache', importPercent: 93 });
+                    setState({
+                      importProgress: {
+                        partId: part.id,
+                        partIndex,
+                        stage: 'saving_cache',
+                        done: 0,
+                        total: rejected.length,
+                        bytesDone: 0,
+                        bytesTotal: 0,
+                        percent: null,
+                        importPercent: 93,
+                        speed: state.extractSpeed,
+                        speedText: state.extractSpeedText,
+                      },
+                    });
+                    refreshStatusText();
+                    emit();
                     let allServerHosted = true;
                     const verifiedServerPaths = [];
                     for (const entry of rejected) {
@@ -2181,17 +2331,18 @@ export function createAssetPartDownloader({
               }
 
               const tCommit0 = nowMs();
-              updatePart(partIndex, { stage: 'committing', importPercent: 99 });
+              updatePart(partIndex, { stage: 'committing', importPercent: 96 });
               setState({
                 importProgress: {
                   partId: part.id,
                   partIndex,
                   stage: 'committing',
-                  done: 1,
+                  done: 0,
                   total: 1,
                   bytesDone: 0,
                   bytesTotal: 0,
-                  percent: 100,
+                  percent: null,
+                  importPercent: 96,
                   speed: state.extractSpeed,
                   speedText: state.extractSpeedText,
                 },
@@ -2239,13 +2390,17 @@ export function createAssetPartDownloader({
               trace('import_complete', { partId: part.id, partIndex, extractMs, manifestMs, commitMs });
               emit();
             } finally {
-              reservedBytes = Math.max(0, reservedBytes - reserved);
               if (holdsMemory) {
-                inMemoryCount = Math.max(0, inMemoryCount - 1);
                 holdsMemory = false;
+                importHoldsMemory = false;
+                inMemoryBytes = Math.max(0, inMemoryBytes - importReservedBytes);
+                inMemoryCount = Math.max(0, inMemoryCount - 1);
+                importReservedBytes = 0;
               }
               item.zipData = null;
+              item.reservedBytes = 0;
               item.verifiedRef = null;
+              zipData = null;
               notifyImportSlot();
             }
           }
@@ -2255,19 +2410,22 @@ export function createAssetPartDownloader({
           setState({ importProgress: null });
         } finally {
           isImporting = false;
+          importWaitingForMemory = false;
           notifyImportSlot();
         }
       };
 
       const runDownloader = async (part, reserved) => {
         let holdsDownloadMem = true;
-        inMemoryCount++;
+        let downloadReserved = reserved;
         const partIndex = allParts.findIndex((p) => p.id === part.id) + 1;
-        const releaseMemIfNeeded = () => {
-          if (holdsDownloadMem) {
-            inMemoryCount = Math.max(0, inMemoryCount - 1);
-            holdsDownloadMem = false;
-          }
+        const releaseDownloadMem = () => {
+          if (!holdsDownloadMem) return;
+          holdsDownloadMem = false;
+          inMemoryBytes = Math.max(0, inMemoryBytes - downloadReserved);
+          inMemoryCount = Math.max(0, inMemoryCount - 1);
+          downloadReserved = 0;
+          notifyImportSlot();
         };
         let handedToQueue = false;
         try {
@@ -2283,16 +2441,16 @@ export function createAssetPartDownloader({
           let zipData = null;
           let staged = false;
           let shaMs = 0;
-          if (stagingCache) {
+          if (stagingAvailable && stagingCache) {
             try {
               const saved = await stagingCache.match(stagingUrl(part, reinstall));
               if (saved) {
                 const bytes = new Uint8Array(await saved.arrayBuffer());
                 const tSha0 = nowMs();
-                const shaOk = bytes.byteLength === part.bytes && (await computeSha256(bytes)).toLowerCase() === part.sha256.toLowerCase();
+                const shaOk = bytes.byteLength === part.bytes &&
+                  (!part.sha256 || (await computeSha256(bytes)).toLowerCase() === part.sha256.toLowerCase());
                 shaMs += nowMs() - tSha0;
                 if (shaOk) {
-                  zipData = bytes;
                   staged = true;
                   receivedBytes += bytes.byteLength;
                   setState({
@@ -2306,7 +2464,7 @@ export function createAssetPartDownloader({
               }
             } catch { /* A missing or unreadable staging cache requires a download. */ }
           }
-          if (!zipData) {
+          if (!staged) {
             let idleTimer;
             const resetIdleTimer = () => {
               clearTimeout(idleTimer);
@@ -2338,32 +2496,52 @@ export function createAssetPartDownloader({
           emit();
 
           let verifiedInRun = staged;
-          if (!staged && part.sha256) {
-            const tSha0 = nowMs();
-            const actualSha = await computeSha256(zipData);
-            shaMs += nowMs() - tSha0;
-            if (actualSha.toLowerCase() !== part.sha256.toLowerCase()) {
-              updatePart(partIndex, { status: 'error', stage: 'error', error: 'SHA-256 校验失败' });
+          if (!staged && zipData) {
+            if (Number.isFinite(part.bytes) && part.bytes > 0 && zipData.byteLength !== part.bytes) {
+              updatePart(partIndex, { status: 'error', stage: 'error', error: '文件大小校验失败' });
               emit();
               throw Object.assign(new Error(`分包 ${part.id} 校验失败，文件可能已损坏，请重试`), { errorCode: 'corrupt' });
             }
-            verifiedInRun = true;
+            if (part.sha256) {
+              const tSha0 = nowMs();
+              const actualSha = await computeSha256(zipData);
+              shaMs += nowMs() - tSha0;
+              if (actualSha.toLowerCase() !== part.sha256.toLowerCase()) {
+                updatePart(partIndex, { status: 'error', stage: 'error', error: 'SHA-256 校验失败' });
+                emit();
+                throw Object.assign(new Error(`分包 ${part.id} 校验失败，文件可能已损坏，请重试`), { errorCode: 'corrupt' });
+              }
+              verifiedInRun = true;
+            }
           }
 
-          if (stagingCache && !staged) {
+          if (stagingAvailable && stagingCache && !staged && zipData) {
             try {
               await stagingCache.put(stagingUrl(part, reinstall), new Response(zipData));
               staged = true;
             } catch {
-              // Disk/quota pressure: degrade concurrency to 1 and keep in-memory copy bounded.
+              // Disk/quota pressure: degrade staging & concurrency to bounded in-memory mode.
+              stagingAvailable = false;
               maxConcurrency = 1;
             }
           }
+          if (paused || importError) return;
 
-          // Keep verified ZIP in memory only if within in-memory cap; otherwise drop reference and re-read from stagingCache.
-          const keepInMemory = !staged || (inMemoryCount <= MAX_IN_MEMORY_PARTS);
-          if (!keepInMemory) {
-            releaseMemIfNeeded();
+          // Release JS heap buffer and memory budget immediately once persisted in stagingCache.
+          let queuedZipData = null;
+          let carriedReserved = 0;
+          let queuedVerifiedRef = null;
+          const verifiedSize = zipData ? zipData.byteLength : (part.bytes || 0);
+          if (staged) {
+            zipData = null;
+            releaseDownloadMem();
+          } else {
+            queuedZipData = zipData;
+            queuedVerifiedRef = zipData;
+            carriedReserved = downloadReserved;
+            holdsDownloadMem = false;
+            downloadReserved = 0;
+            zipData = null;
           }
 
           const curPart = state.parts.find((p) => p.index === partIndex);
@@ -2371,6 +2549,7 @@ export function createAssetPartDownloader({
             status: 'waiting_import',
             stage: 'waiting_import',
             percent: 100,
+            importPercent: 0,
             timings: { ...(curPart?.timings || {}), downloadMs, shaMs },
           });
           trace('download_complete', { partId: part.id, partIndex, downloadMs, shaMs, staged });
@@ -2379,59 +2558,80 @@ export function createAssetPartDownloader({
           readyToImportQueue.push({
             part,
             partIndex,
-            reserved,
-            zipData: keepInMemory ? zipData : null,
-            verifiedInRun: keepInMemory && verifiedInRun,
-            verifiedRef: keepInMemory ? zipData : null,
-            verifiedSize: zipData.byteLength,
+            staged,
+            reservedBytes: carriedReserved,
+            zipData: queuedZipData,
+            verifiedInRun: !staged && verifiedInRun,
+            verifiedRef: queuedVerifiedRef,
+            verifiedSize,
           });
           emit();
           if (!isImporting) importTask = triggerImport();
         } finally {
           if (!handedToQueue) {
-            reservedBytes = Math.max(0, reservedBytes - reserved);
-            releaseMemIfNeeded();
-            notifyImportSlot();
+            releaseDownloadMem();
           }
         }
       };
 
-      while (downloadQueue.length > 0 && !paused && !importError) {
-        while (downloadQueue.length > 0 && !canReserveFor(downloadQueue[0]) && !paused && !importError) {
-          const slotWait = waitForImportSlot();
-          const racers = [slotWait, ...activeTasks];
-          if (isImporting) racers.push(importTask);
-          try {
-            await Promise.race(racers);
-          } finally {
-            slotWait.cancel();
+      try {
+        while (downloadQueue.length > 0 && !paused && !importError) {
+          while (downloadQueue.length > 0 && !canReserveDownload(downloadQueue[0]) && !paused && !importError) {
+            const slotWait = waitForImportSlot();
+            const racers = [slotWait, ...activeTasks];
+            if (isImporting) racers.push(importTask);
+            try {
+              await Promise.race(racers);
+            } finally {
+              slotWait.cancel();
+            }
+          }
+          if (paused || importError || downloadQueue.length === 0) break;
+
+          if (canReserveDownload(downloadQueue[0])) {
+            const nextPart = downloadQueue.shift();
+            const reserved = nextPart.bytes || 0;
+            inMemoryBytes += reserved;
+            inMemoryCount++;
+            const task = runDownloader(nextPart, reserved)
+              .catch((err) => {
+                if (!paused) importError ||= err;
+                controller?.abort();
+                notifyImportSlot();
+              })
+              .finally(() => {
+                activeTasks.delete(task);
+                clearDownloadRateIfNetworkDone();
+                notifyImportSlot();
+              });
+            activeTasks.add(task);
           }
         }
-        if (paused || importError || downloadQueue.length === 0) break;
 
-        if (canReserveFor(downloadQueue[0])) {
-          const nextPart = downloadQueue.shift();
-          const reserved = nextPart.bytes || 0;
-          reservedBytes += reserved;
-          const task = runDownloader(nextPart, reserved)
-            .catch((err) => {
-              if (!paused) importError ||= err;
-              controller?.abort();
-              notifyImportSlot();
-            })
-            .finally(() => {
-              activeTasks.delete(task);
-              clearDownloadRateIfNetworkDone();
-              notifyImportSlot();
-            });
-          activeTasks.add(task);
+        await Promise.allSettled(activeTasks);
+        clearDownloadRateIfNetworkDone();
+        while (readyToImportQueue.length > 0 || isImporting) {
+          if (!isImporting && readyToImportQueue.length > 0 && !paused && !importError) {
+            importTask = triggerImport();
+          }
+          await importTask;
+          if (paused || importError) break;
+        }
+        if (importError) throw importError;
+      } finally {
+        while (readyToImportQueue.length > 0) {
+          const leftover = readyToImportQueue.shift();
+          if (leftover?.reservedBytes) {
+            inMemoryBytes = Math.max(0, inMemoryBytes - leftover.reservedBytes);
+            inMemoryCount = Math.max(0, inMemoryCount - 1);
+            leftover.reservedBytes = 0;
+          }
+          if (leftover) {
+            leftover.zipData = null;
+            leftover.verifiedRef = null;
+          }
         }
       }
-
-      await Promise.allSettled(activeTasks);
-      clearDownloadRateIfNetworkDone();
-      await importTask;
-      if (importError) throw importError;
 
       if (paused) {
         setState({
@@ -2443,16 +2643,23 @@ export function createAssetPartDownloader({
           extractSpeed: 0,
           extractSpeedText: '',
           importProgress: null,
+          finalizingStage: null,
           statusText: '下载已暂停',
         });
         emit();
       } else {
         if (globalThis.navigator?.serviceWorker) {
+          setState({ finalizingStage: 'worker', importProgress: null });
+          refreshStatusText();
+          emit();
           const swRes = await ensureImportedAssetWorker();
           if (!swRes.ok) {
             throw Object.assign(new Error(`Service Worker 注册失败 (${swRes.reason})，无法启用本地缓存`), { errorCode: 'worker_uncontrolled' });
           }
         }
+        setState({ finalizingStage: 'credential', importProgress: null });
+        refreshStatusText();
+        emit();
         store.removeItem(serverPathsKey);
         if ((reinstall || hasPreviousInstall) && records) {
           await writeRecords(records);
@@ -2487,6 +2694,7 @@ export function createAssetPartDownloader({
           extractSpeed: 0,
           extractSpeedText: '',
           importProgress: null,
+          finalizingStage: null,
           credential: cred,
           statusText: '素材下载与导入完成！',
         });
@@ -2503,6 +2711,7 @@ export function createAssetPartDownloader({
           extractSpeed: 0,
           extractSpeedText: '',
           importProgress: null,
+          finalizingStage: null,
           statusText: '下载已暂停',
         });
       } else {
@@ -2534,6 +2743,7 @@ export function createAssetPartDownloader({
             extractSpeed: 0,
             extractSpeedText: '',
             importProgress: null,
+            finalizingStage: null,
             statusText: '下载已暂停',
           });
           emit();
@@ -2574,6 +2784,7 @@ export function createAssetPartDownloader({
             extractSpeed: 0,
             extractSpeedText: '',
             importProgress: null,
+            finalizingStage: null,
             error: null,
             errorCode: null,
             errorStage: null,
@@ -2591,6 +2802,7 @@ export function createAssetPartDownloader({
             extractSpeed: 0,
             extractSpeedText: '',
             importProgress: null,
+            finalizingStage: null,
             credential: liveValid ? (restoredCred || state.credential) : state.credential,
             error: err.message || '下载出错，请重试',
             errorCode: err.errorCode || null,
@@ -2686,6 +2898,7 @@ export function createAssetPartDownloader({
         extractSpeed: 0,
         extractSpeedText: '',
         importProgress: null,
+        finalizingStage: null,
         statusText: '下载已暂停',
       });
       emit();

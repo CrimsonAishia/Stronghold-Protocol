@@ -11,22 +11,63 @@ function partStageLabel(part) {
   if (part.status === 'downloading') return `${t('下载中')} ${part.percent}%`;
   if (part.status === 'importing') {
     if (part.stage === 'reading_zip') return t('下载完成；正在读取压缩目录…');
+    if (part.stage === 'manifest_prepare') return t('下载完成；正在准备清单校验…');
     if (part.stage === 'manifest') {
       return part.manifestTotal > 0
-        ? t('下载完成；正在校验清单（{done} / {total}）', { done: part.manifestDone || 0, total: part.manifestTotal })
-        : t('下载完成；正在校验清单…');
+        ? t('下载完成；正在校验清单与写入缓存（{done} / {total}）', { done: part.manifestDone || 0, total: part.manifestTotal })
+        : t('下载完成；正在校验清单与写入缓存…');
     }
+    if (part.stage === 'saving_cache') return t('下载完成；正在保存缓存索引…');
     if (part.stage === 'committing') return t('下载完成；正在保存安装记录');
     if (part.extractTotal > 0) {
-      return t('下载完成；正在解压 {pct}%（{done} / {total} 个文件）', {
+      return t('下载完成；正在解压写入 {pct}%（{done} / {total} 个文件）', {
         pct: part.extractPercent ?? 0,
         done: part.extractDone || 0,
         total: part.extractTotal,
       });
     }
-    return t('正在解压导入');
+    return t('正在解压写入…');
   }
   return t('排队中');
+}
+
+export function formatDownloaderStatus(state) {
+  if (!state) return '';
+  if (state.phase === 'complete') return t('素材下载与导入完成！');
+  if (state.phase === 'paused') return t('下载已暂停');
+  if (state.importProgress) {
+    const ip = state.importProgress;
+    if (ip.stage === 'reading_zip') return t('分包 #{index}：正在读取压缩目录…', { index: ip.partIndex });
+    if (ip.stage === 'manifest_prepare') return t('分包 #{index}：正在准备清单校验…', { index: ip.partIndex });
+    if (ip.stage === 'manifest') {
+      return ip.total > 0
+        ? t('分包 #{index}：正在校验清单与写入缓存（{done} / {total} 个文件）', { index: ip.partIndex, done: ip.done || 0, total: ip.total })
+        : t('分包 #{index}：正在校验清单与写入缓存…', { index: ip.partIndex });
+    }
+    if (ip.stage === 'saving_cache') return t('分包 #{index}：正在保存缓存索引…', { index: ip.partIndex });
+    if (ip.stage === 'committing') return t('分包 #{index}：正在保存安装记录', { index: ip.partIndex });
+    if (ip.total > 0) {
+      return t('分包 #{index}：下载完成；正在解压写入 {pct}%（{done} / {total} 个文件）', {
+        index: ip.partIndex,
+        pct: ip.percent ?? 0,
+        done: ip.done || 0,
+        total: ip.total,
+      });
+    }
+    return t('分包 #{index}：正在解压写入…', { index: ip.partIndex });
+  }
+  if (state.finalizingStage === 'worker') return t('正在启用本地素材服务…');
+  if (state.finalizingStage === 'credential') return t('正在提交安装凭据…');
+  if (state.phase === 'downloading' && state.totalParts > 0 && state.completedParts === state.totalParts) {
+    return t('正在完成素材导入…');
+  }
+  if (state.phase === 'downloading' && state.totalParts > 0) {
+    return t('正在下载素材 ({done}/{total})…', { done: state.completedParts, total: state.totalParts });
+  }
+  if (state.phase === 'downloading' && !state.totalParts) {
+    return t('正在获取下载清单…');
+  }
+  return state.statusText || '';
 }
 
 export function SegmentedProgressBar({
@@ -54,7 +95,11 @@ export function SegmentedProgressBar({
           size: formatBytes(part.bytes),
           stage: partStageLabel(part),
         });
-        const isIndeterminate = part.status === 'importing' && (part.stage === 'reading_zip' || (part.stage === 'extracting' && part.extractPercent == null));
+        const isIndeterminate = part.status === 'importing' && (
+          ['reading_zip', 'manifest_prepare', 'saving_cache', 'committing'].includes(part.stage)
+          || (part.stage === 'extracting' && part.extractPercent == null)
+          || (part.stage === 'manifest' && !(part.manifestTotal > 0))
+        );
         const extractWidth = part.status === 'completed' ? 100 : (part.importPercent ?? 0);
         const stageClass = part.stage && part.stage !== part.status ? ` is-stage-${part.stage}` : '';
         return html`<div
@@ -122,7 +167,10 @@ export function AssetPartDownloadPanel({ onComplete }) {
     ` : null}
 
     ${isDownloading || state.phase === 'paused' ? html`
-      <p class="asset-part-downloader__status" role="status">${state.statusText}</p>
+      <p class="asset-part-downloader__status" role="status">
+        ${isDownloading ? html`<${Spinner} size="sm" />` : null}
+        <span>${formatDownloaderStatus(state)}</span>
+      </p>
       <${SegmentedProgressBar}
         parts=${state.parts}
         totalBytes=${state.totalBytes}
@@ -130,8 +178,8 @@ export function AssetPartDownloadPanel({ onComplete }) {
         percent=${state.percent}
         completedParts=${state.completedParts}
       />
-      ${state.speedText || state.etaText ? html`<div class="asset-part-downloader__stats">
-        <span>${state.speedText ? `${t('下载速度')}：${state.speedText}` : ''}</span>
+      ${state.speedText || state.etaText || state.importProgress?.speedText ? html`<div class="asset-part-downloader__stats">
+        <span>${state.speedText ? `${t('下载速度')}：${state.speedText}` : (state.importProgress?.speedText ? `${t('解压速度')}：${state.importProgress.speedText}` : '')}</span>
         <span>${state.etaText || ''}</span>
       </div>` : null}
       <div class="resource-manager__actions">

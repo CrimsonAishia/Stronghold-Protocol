@@ -260,9 +260,16 @@
   display: none;
 }
 .asset-part-downloader__status {
+  display: flex;
+  align-items: center;
+  gap: .08rem;
   font-size: calc(.14 * var(--t));
   color: var(--text-lo);
   margin: 0;
+  min-width: 0;
+}
+.asset-part-downloader__status > span {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -357,8 +364,7 @@
   opacity: 0.75;
 }
 .asset-part-seg.is-waiting_import .asset-part-seg__extract {
-  background: rgba(255, 198, 0, 0.45);
-  width: 100% !important;
+  background: rgba(255, 198, 0, 0.35);
 }
 .asset-part-seg.is-importing {
   border-color: var(--gold);
@@ -372,7 +378,8 @@
   background: var(--gold);
 }
 .asset-part-seg.is-importing.is-indeterminate .asset-part-seg__extract {
-  width: 100% !important;
+  min-width: 14%;
+  background: linear-gradient(90deg, rgba(255, 198, 0, 0.55) 0%, #ffe07d 50%, rgba(255, 198, 0, 0.55) 100%);
   animation: seg-pulse 1s ease-in-out infinite alternate;
 }
 .asset-part-seg.is-verifying .asset-part-seg__num,

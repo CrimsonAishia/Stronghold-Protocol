@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { hash16 } from '../../server/http/assetIndex.js';
-import { crc32 } from '../../public/js/assetPack.js';
+import { crc32, createAssetImport } from '../../public/js/assetPack.js';
 import { releaseAssetCache } from '../../public/js/assetCache.js';
 import {
   createAssetPartDownloader,
   hasContentHashUrl,
   withPartSha256Url,
 } from '../../public/js/assetPartDownload.js';
+import { formatDownloaderStatus } from '../../public/js/ui/assetPartDownload.js';
+import { addMessages, setLang, setMessages } from '../../shared/i18n.js';
 
 const enc = new TextEncoder();
 const bytesOf = (text) => enc.encode(text);
@@ -599,4 +601,572 @@ test('installed client ignores stale:true manifest with different SHA and surviv
   await waitFor(() => manifestCalls.length >= 3);
   await new Promise((resolve) => setTimeout(resolve, 40));
   await assertIntactInstall(checkerOffline);
+});
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeMultiPartFixture(count = 4, version = '0.4.1') {
+  const parts = [];
+  const zips = new Map();
+  const assetsDoc = { chars: {} };
+  for (let i = 1; i <= count; i++) {
+    const id = String(i).padStart(3, '0');
+    const png = makeValidPng(`multi-part-${id}`);
+    const assetPath = `/assets/~${hash16(png)}/part-${id}.png`;
+    const zip = buildZip([{ name: `public/assets/part-${id}.png`, raw: png }]);
+    const sha256 = sha256Hex(zip);
+    assetsDoc.chars[`op${i}`] = { avatar: assetPath };
+    zips.set(id, { zip, sha256, assetPath });
+    parts.push({
+      id,
+      url: `https://gitee.com/CrimsonAishia/stronghold-protocol/releases/download/assets-v${version}/assets-${id}.zip?sha256=${sha256}`,
+      bytes: zip.byteLength,
+      sha256,
+    });
+  }
+  return {
+    parts,
+    zips,
+    assetsDoc,
+    manifest: { schemaVersion: 1, version, parts },
+  };
+}
+
+function makeMultiPartFetch(fx, { onPartRequest } = {}) {
+  return async (url) => {
+    if (url === '/api/asset-part/manifest') return Response.json(fx.manifest);
+    if (url === '/data/assets.json') return Response.json(fx.assetsDoc);
+    if (url === '/data/local-assets.json' || url === '/data/local-fx.json') return new Response('', { status: 404 });
+    if (url.startsWith('/api/asset-part/stream?url=')) {
+      const inner = decodeURIComponent(url.slice('/api/asset-part/stream?url='.length));
+      const match = inner.match(/assets-(\d{3})\.zip/);
+      if (match) {
+        const id = match[1];
+        onPartRequest?.(id, inner);
+        const entry = fx.zips.get(id);
+        if (entry) return new Response(entry.zip, { status: 200 });
+      }
+    }
+    return new Response('', { status: 404 });
+  };
+}
+
+test('4+ parts under default budget finish all network downloads while part 1 import is blocked at deferred gate', async () => {
+  const fx = makeMultiPartFixture(4);
+  const mem = memoryCaches();
+  const storage = memoryStorage();
+  const gate = deferred();
+  const part1Path = fx.zips.get('001').assetPath;
+  const baseOpen = mem.caches.open.bind(mem.caches);
+  let part1ImportHitGate = false;
+
+  const gatedCaches = {
+    ...mem.caches,
+    async open(name) {
+      const cache = await baseOpen(name);
+      if (name !== 'sp-imported-assets-v1') return cache;
+      return {
+        ...cache,
+        async put(url, res) {
+          if (String(url) === part1Path) {
+            part1ImportHitGate = true;
+            await gate.promise;
+          }
+          return cache.put(url, res);
+        },
+      };
+    },
+  };
+
+  const downloadedIds = [];
+  const snapshots = [];
+  const downloader = createAssetPartDownloader({
+    version: '0.4.1',
+    caches: gatedCaches,
+    storage,
+    fetch: makeMultiPartFetch(fx, { onPartRequest: (id) => downloadedIds.push(id) }),
+    onEvent: (ev) => {
+      if (ev.type === 'download_complete' || ev.type === 'import_start' || ev.type === 'import_complete') {
+        snapshots.push(ev);
+      }
+    },
+  });
+
+  const runPromise = downloader.start();
+  await waitFor(() => part1ImportHitGate);
+  await waitFor(() => downloadedIds.length === 4 && snapshots.filter((e) => e.type === 'download_complete').length === 4);
+
+  // While part 1 is still blocked importing, parts 2, 3, and 4 all finished downloading and staging.
+  const midState = downloader.get();
+  assert.equal(midState.completedParts, 0);
+  assert.notEqual(midState.phase, 'complete');
+  assert.equal(midState.parts[0].status, 'importing');
+  assert.ok(midState.parts[0].importPercent < 100);
+  for (const idx of [1, 2, 3]) {
+    assert.equal(midState.parts[idx].status, 'waiting_import');
+    assert.equal(midState.parts[idx].percent, 100);
+    assert.equal(midState.parts[idx].importPercent, 0);
+  }
+  const stagingStore = mem.stores.get('sp-asset-parts-download-0.4.1');
+  assert.equal(stagingStore?.size, 4);
+
+  gate.resolve();
+  await runPromise;
+
+  const done = downloader.get();
+  assert.equal(done.phase, 'complete');
+  assert.equal(done.ready, true);
+  assert.equal(done.completedParts, 4);
+  assert.deepEqual(downloadedIds.sort(), ['001', '002', '003', '004']);
+  assert.equal(stagingStore?.size, 0);
+});
+
+test('lowMemory + staging overlaps download and import and finishes all 4 network downloads while part 1 import is blocked', async () => {
+  const fx = makeMultiPartFixture(4);
+  const mem = memoryCaches();
+  const storage = memoryStorage();
+  const gate = deferred();
+  const part1Path = fx.zips.get('001').assetPath;
+  const baseOpen = mem.caches.open.bind(mem.caches);
+  let part1Blocked = false;
+
+  const gatedCaches = {
+    ...mem.caches,
+    async open(name) {
+      const cache = await baseOpen(name);
+      if (name !== 'sp-imported-assets-v1') return cache;
+      return {
+        ...cache,
+        async put(url, res) {
+          if (String(url) === part1Path) {
+            part1Blocked = true;
+            await gate.promise;
+          }
+          return cache.put(url, res);
+        },
+      };
+    },
+  };
+
+  let inFlightDownloads = 0;
+  let maxConcurrentDownloads = 0;
+  const completedDownloads = [];
+  const downloader = createAssetPartDownloader({
+    version: '0.4.1',
+    lowMemory: true,
+    caches: gatedCaches,
+    storage,
+    fetch: async (url) => {
+      if (url.startsWith('/api/asset-part/stream?url=')) {
+        inFlightDownloads++;
+        maxConcurrentDownloads = Math.max(maxConcurrentDownloads, inFlightDownloads);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return await makeMultiPartFetch(fx)(url);
+        } finally {
+          inFlightDownloads--;
+        }
+      }
+      return makeMultiPartFetch(fx)(url);
+    },
+    onEvent: (ev) => {
+      if (ev.type === 'download_complete') completedDownloads.push(ev);
+    },
+  });
+
+  const runPromise = downloader.start();
+  await waitFor(() => part1Blocked);
+  await waitFor(() => completedDownloads.length === 4);
+
+  assert.equal(maxConcurrentDownloads, 1);
+  assert.equal(completedDownloads.every((e) => e.staged === true), true);
+  assert.equal(downloader.get().completedParts, 0);
+
+  gate.resolve();
+  await runPromise;
+  assert.equal(downloader.get().phase, 'complete');
+  assert.equal(downloader.get().ready, true);
+  assert.equal(downloader.get().completedParts, 4);
+});
+
+test('without staging cache, memory stays bounded without deadlock (normal and lowMemory)', async () => {
+  for (const isLowMem of [false, true]) {
+    const fx = makeMultiPartFixture(4);
+    const mem = memoryCaches();
+    const storage = memoryStorage();
+    const gate = deferred();
+    const part1Path = fx.zips.get('001').assetPath;
+    const baseOpen = mem.caches.open.bind(mem.caches);
+    let part1Blocked = false;
+
+    const noStagingCaches = {
+      ...mem.caches,
+      async open(name) {
+        if (String(name).startsWith('sp-asset-parts-download-')) {
+          throw new Error('staging unavailable');
+        }
+        const cache = await baseOpen(name);
+        if (name !== 'sp-imported-assets-v1') return cache;
+        return {
+          ...cache,
+          async put(url, res) {
+            if (String(url) === part1Path) {
+              part1Blocked = true;
+              await gate.promise;
+            }
+            return cache.put(url, res);
+          },
+        };
+      },
+    };
+
+    const requestedIds = [];
+    const downloader = createAssetPartDownloader({
+      version: '0.4.1',
+      lowMemory: isLowMem,
+      caches: noStagingCaches,
+      storage,
+      fetch: makeMultiPartFetch(fx, { onPartRequest: (id) => requestedIds.push(id) }),
+    });
+
+    const runPromise = downloader.start();
+    await waitFor(() => part1Blocked);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // Normal mode caps memory at 2 parts (1 importing + 1 queued); lowMemory caps at 1 part (only part 1).
+    assert.equal(requestedIds.length, isLowMem ? 1 : 2);
+    assert.equal(downloader.get().completedParts, 0);
+
+    gate.resolve();
+    await runPromise;
+    assert.equal(downloader.get().phase, 'complete');
+    assert.equal(downloader.get().completedParts, 4);
+    assert.deepEqual(requestedIds.sort(), ['001', '002', '003', '004']);
+  }
+});
+
+test('staging quota failure degrades gracefully to bounded memory without deadlock or lost parts', async () => {
+  const fx = makeMultiPartFixture(4);
+  const mem = memoryCaches();
+  const storage = memoryStorage();
+  const gate = deferred();
+  const part1Path = fx.zips.get('001').assetPath;
+  const baseOpen = mem.caches.open.bind(mem.caches);
+  let part1Blocked = false;
+  let stagingPuts = 0;
+
+  const quotaCaches = {
+    ...mem.caches,
+    async open(name) {
+      const cache = await baseOpen(name);
+      if (String(name).startsWith('sp-asset-parts-download-')) {
+        return {
+          ...cache,
+          async put(url, res) {
+            stagingPuts++;
+            if (stagingPuts >= 2) {
+              throw new DOMException('Quota exceeded', 'QuotaExceededError');
+            }
+            return cache.put(url, res);
+          },
+        };
+      }
+      if (name === 'sp-imported-assets-v1') {
+        return {
+          ...cache,
+          async put(url, res) {
+            if (String(url) === part1Path) {
+              part1Blocked = true;
+              await gate.promise;
+            }
+            return cache.put(url, res);
+          },
+        };
+      }
+      return cache;
+    },
+  };
+
+  const requestedIds = [];
+  const downloader = createAssetPartDownloader({
+    version: '0.4.1',
+    caches: quotaCaches,
+    storage,
+    fetch: makeMultiPartFetch(fx, { onPartRequest: (id) => requestedIds.push(id) }),
+  });
+
+  const runPromise = downloader.start();
+  await waitFor(() => part1Blocked);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  // Part 1 staged then read for import (1 in mem), part 2 hit quota and fell back in-memory (2 in mem),
+  // part 4 must wait until memory frees rather than piling up unboundedly.
+  assert.ok(requestedIds.length <= 3, `expected bounded downloads after quota failure, got ${requestedIds.length}`);
+  assert.equal(downloader.get().completedParts, 0);
+
+  gate.resolve();
+  await runPromise;
+  assert.equal(downloader.get().phase, 'complete');
+  assert.equal(downloader.get().ready, true);
+  assert.equal(downloader.get().completedParts, 4);
+  assert.deepEqual(requestedIds.sort(), ['001', '002', '003', '004']);
+});
+
+test('pause/resume re-verifies staged ZIPs, discards corrupt staged entry, and reuses valid staged entries', async () => {
+  const fx = makeMultiPartFixture(4);
+  const mem = memoryCaches();
+  const storage = memoryStorage();
+  const gate = deferred();
+  const part1Path = fx.zips.get('001').assetPath;
+  const baseOpen = mem.caches.open.bind(mem.caches);
+  let blockPart1 = true;
+  let part1Blocked = false;
+
+  const gatedCaches = {
+    ...mem.caches,
+    async open(name) {
+      const cache = await baseOpen(name);
+      if (name !== 'sp-imported-assets-v1') return cache;
+      return {
+        ...cache,
+        async put(url, res) {
+          if (blockPart1 && String(url) === part1Path) {
+            part1Blocked = true;
+            await gate.promise;
+          }
+          return cache.put(url, res);
+        },
+      };
+    },
+  };
+
+  const initialDownloads = [];
+  const downloader = createAssetPartDownloader({
+    version: '0.4.1',
+    caches: gatedCaches,
+    storage,
+    fetch: makeMultiPartFetch(fx, { onPartRequest: (id) => initialDownloads.push(id) }),
+  });
+
+  const firstRun = downloader.start();
+  await waitFor(() => part1Blocked);
+  await waitFor(() => initialDownloads.length === 4);
+
+  downloader.pause();
+  blockPart1 = false;
+  gate.resolve();
+  await firstRun;
+
+  assert.equal(downloader.get().phase, 'paused');
+  assert.equal(downloader.get().ready, false);
+
+  // Corrupt part 002 in stagingCache while keeping 003 and 004 intact.
+  const stagingStore = mem.stores.get('sp-asset-parts-download-0.4.1');
+  const part2Key = [...stagingStore.keys()].find((k) => k.includes('-002-'));
+  assert.ok(part2Key, 'expected part 002 in staging cache');
+  stagingStore.set(part2Key, { bytes: new Uint8Array([1, 2, 3, 4]), type: 'application/octet-stream' });
+
+  const resumeDownloads = [];
+  const resumed = createAssetPartDownloader({
+    version: '0.4.1',
+    caches: gatedCaches,
+    storage,
+    fetch: makeMultiPartFetch(fx, { onPartRequest: (id) => resumeDownloads.push(id) }),
+  });
+  await resumed.resume();
+
+  assert.equal(resumed.get().phase, 'complete');
+  assert.equal(resumed.get().ready, true);
+  assert.equal(resumed.get().completedParts, 4);
+  // Only corrupted 002 (and uncompleted 001 if not committed before pause) were fetched; valid staged 003 & 004 were reused.
+  assert.ok(resumeDownloads.includes('002'), 'corrupted staged part 002 must be re-downloaded');
+  assert.equal(resumeDownloads.includes('003'), false, 'valid staged part 003 must be reused');
+  assert.equal(resumeDownloads.includes('004'), false, 'valid staged part 004 must be reused');
+});
+
+test('incomplete async tail writes (records & credential) block completion until fully committed', async () => {
+  const fx = makeMultiPartFixture(2);
+  const mem = memoryCaches();
+  const storage = memoryStorage();
+  const recordsGate = deferred();
+  const credGate = deferred();
+  const baseOpen = mem.caches.open.bind(mem.caches);
+  let recordsPutBlocked = false;
+  let credPutBlocked = false;
+  let blockPart2Records = false;
+
+  const gatedCaches = {
+    ...mem.caches,
+    async open(name) {
+      const cache = await baseOpen(name);
+      if (name !== 'sp-imported-assets-v1') return cache;
+      return {
+        ...cache,
+        async put(url, res) {
+          const cloned = res.clone ? res.clone() : res;
+          if (String(url) === '/sp-asset-parts-0.4.1.json') {
+            const txt = await cloned.text();
+            const parsed = JSON.parse(txt);
+            if (parsed['002'] && !blockPart2Records) {
+              blockPart2Records = true;
+              recordsPutBlocked = true;
+              await recordsGate.promise;
+            }
+          }
+          if (String(url) === '/sp-asset-credential-0.4.1.json') {
+            credPutBlocked = true;
+            await credGate.promise;
+          }
+          return cache.put(url, res);
+        },
+      };
+    },
+  };
+
+  const downloader = createAssetPartDownloader({
+    version: '0.4.1',
+    caches: gatedCaches,
+    storage,
+    fetch: makeMultiPartFetch(fx),
+  });
+
+  const runPromise = downloader.start();
+  await waitFor(() => recordsPutBlocked);
+  const committingState = downloader.get();
+  assert.notEqual(committingState.phase, 'complete');
+  assert.equal(committingState.ready, false);
+  assert.equal(committingState.completedParts, 1);
+  assert.equal(committingState.parts[1].stage, 'committing');
+  assert.ok(committingState.parts[1].importPercent < 100);
+
+  recordsGate.resolve();
+  await waitFor(() => credPutBlocked);
+  const finalizingState = downloader.get();
+  assert.notEqual(finalizingState.phase, 'complete');
+  assert.equal(finalizingState.ready, false);
+  assert.equal(finalizingState.completedParts, 2);
+  assert.equal(finalizingState.finalizingStage, 'credential');
+  assert.match(finalizingState.statusText, /安装凭据/);
+
+  credGate.resolve();
+  await runPromise;
+  assert.equal(downloader.get().phase, 'complete');
+  assert.equal(downloader.get().ready, true);
+  assert.equal(downloader.get().parts[1].importPercent, 100);
+});
+
+test('emits detailed intermediate stages, accurate manifest counts, and localized UI status text', async (t) => {
+  const fx = makeMultiPartFixture(4);
+  const mem = memoryCaches();
+  const storage = memoryStorage();
+  const observed = [];
+
+  t.after(() => {
+    setLang('zh');
+    setMessages('en', {});
+  });
+
+  const downloader = createAssetPartDownloader({
+    version: '0.4.1',
+    caches: mem.caches,
+    storage,
+    fetch: makeMultiPartFetch(fx),
+  });
+  const unsub = downloader.subscribe((snap) => observed.push(snap));
+  await downloader.start();
+  unsub();
+
+  const stages = new Set();
+  const manifestSnapshots = [];
+  const lastImportPctByPart = new Map();
+  const stageHistoryByPart = new Map();
+  for (const s of observed) {
+    for (const p of s.parts) {
+      stages.add(p.stage);
+      const prevPct = lastImportPctByPart.get(p.id) ?? 0;
+      assert.ok(
+        (p.importPercent ?? 0) >= prevPct,
+        `part ${p.id} importPercent regressed from ${prevPct} to ${p.importPercent} at stage ${p.stage}`,
+      );
+      lastImportPctByPart.set(p.id, p.importPercent ?? 0);
+      const hist = stageHistoryByPart.get(p.id) || [];
+      if (hist[hist.length - 1] !== p.stage) hist.push(p.stage);
+      stageHistoryByPart.set(p.id, hist);
+      if (p.status === 'importing' && p.stage !== 'completed') {
+        assert.ok(p.importPercent < 100, `importPercent must stay < 100 during ${p.stage}, got ${p.importPercent}`);
+      }
+    }
+    if (s.importProgress?.stage === 'manifest') {
+      manifestSnapshots.push(s);
+    }
+  }
+
+  for (const expectedStage of ['downloading', 'verifying', 'waiting_import', 'reading_zip', 'extracting', 'manifest_prepare', 'manifest', 'saving_cache', 'committing', 'completed']) {
+    assert.ok(stages.has(expectedStage), `expected observed stage "${expectedStage}", got: ${[...stages].join(', ')}`);
+  }
+  for (const [partId, hist] of stageHistoryByPart.entries()) {
+    const savingIdx = hist.indexOf('saving_cache');
+    assert.ok(savingIdx >= 0, `part ${partId} must reach saving_cache`);
+    assert.equal(hist.slice(savingIdx + 1).includes('manifest'), false, `part ${partId} must not regress to manifest after saving_cache: ${hist.join(' -> ')}`);
+    assert.equal(hist.at(-1), 'completed');
+  }
+  assert.ok(manifestSnapshots.some((s) => s.importProgress.total > 0 && /（\d+ \/ \d+ 个文件）/.test(s.statusText)));
+
+  // Verify UI status formatter in both Chinese and English packs
+  const sampleManifestState = manifestSnapshots.find((s) => s.importProgress.total > 0);
+  assert.match(formatDownloaderStatus(sampleManifestState), /正在校验清单与写入缓存（\d+ \/ \d+ 个文件）/);
+  addMessages('en', {
+    '分包 #{index}：正在校验清单与写入缓存（{done} / {total} 个文件）': 'Part #{index}: verifying manifest and caching ({done} / {total} files)',
+  });
+  setLang('en');
+  assert.match(formatDownloaderStatus(sampleManifestState), /Part #\d+: verifying manifest and caching \(\d+ \/ \d+ files\)/);
+});
+
+test('createAssetImport cancelled during addImportedPaths never emits phase complete', async () => {
+  const fx = makeMultiPartFixture(1);
+  const mem = memoryCaches();
+  const baseOpen = mem.caches.open.bind(mem.caches);
+  const indexGate = deferred();
+  let hitIndexPut = false;
+
+  const gatedCaches = {
+    ...mem.caches,
+    async open(name) {
+      const cache = await baseOpen(name);
+      if (name !== 'sp-imported-assets-v1') return cache;
+      return {
+        ...cache,
+        async put(url, res) {
+          if (String(url) === '/sp-imported-index.json') {
+            hitIndexPut = true;
+            await indexGate.promise;
+          }
+          return cache.put(url, res);
+        },
+      };
+    },
+  };
+
+  const phases = [];
+  const imp = createAssetImport({
+    fetch: makeMultiPartFetch(fx),
+    caches: gatedCaches,
+  });
+  const unsub = imp.subscribe((s) => phases.push(s.phase));
+  const run = imp.start({ type: 'zip', data: fx.zips.get('001').zip });
+  await waitFor(() => hitIndexPut);
+  imp.cancel();
+  indexGate.resolve();
+  await run;
+  unsub();
+
+  assert.equal(imp.get().phase, 'cancelled');
+  assert.equal(phases.includes('complete'), false);
 });

@@ -1,8 +1,8 @@
 // Fork segmented asset downloader controls inserted into StorageSection (ui/settings.js).
 import { useEffect, useRef, useState } from '../../vendor/hooks.module.js';
-import { html, Fragment, Button, confirmDialog } from '../ui/components.js';
+import { html, Fragment, Button, Spinner, confirmDialog } from '../ui/components.js';
 import { assetPartDownloader } from '../assetPartDownload.js';
-import { SegmentedProgressBar } from '../ui/assetPartDownload.js';
+import { SegmentedProgressBar, formatDownloaderStatus } from '../ui/assetPartDownload.js';
 import { t } from '../../../shared/i18n.js';
 
 /**
@@ -48,10 +48,13 @@ export function StorageAssetDownloadControls({ importing = false } = {}) {
       percent=${download.percent}
       completedParts=${download.completedParts}
     />` : null}
-    ${download.speedText || download.etaText ? html`<div class="asset-part-downloader__stats">
-      <span>${download.speedText ? `${t('下载速度')}：${download.speedText}` : ''}</span>
+    ${download.speedText || download.etaText || download.importProgress?.speedText ? html`<div class="asset-part-downloader__stats">
+      <span>${download.speedText ? `${t('下载速度')}：${download.speedText}` : (download.importProgress?.speedText ? `${t('解压速度')}：${download.importProgress.speedText}` : '')}</span>
       <span>${download.etaText || ''}</span>
     </div>` : null}
-    <p role="status">${download.statusText}</p>
+    <p class="asset-part-downloader__status" role="status">
+      ${downloading && download.phase !== 'checking' ? html`<${Spinner} size="sm" />` : null}
+      <span>${formatDownloaderStatus(download)}</span>
+    </p>
   <//>`;
 }
