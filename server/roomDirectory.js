@@ -1,6 +1,6 @@
 // Sanitized public alliance summaries: full radar snapshots and legacy paginated queries.
 
-import { MAX_SEATS, MAX_SPECTATORS, PHASE, ROOM_LIST_MAX_PAGE_SIZE } from '../shared/constants.js';
+import { MAX_SEATS, PHASE, ROOM_LIST_MAX_PAGE_SIZE, spectatorSeatLimit } from '../shared/constants.js';
 
 /**
  * Derive directory status of a room.
@@ -36,10 +36,11 @@ export function buildRoomSummary(room, serverId) {
   }
   const openSeats = Math.max(0, MAX_SEATS - occupied);
   const spectators = Array.isArray(room.spectators) ? room.spectators.length : 0;
+  const maxSpectators = spectatorSeatLimit(room.maxSpectators);
   const hostSeat = room.hostId ? room.seatOf(room.hostId) : null;
   const status = directoryStatusOf(room);
   const canJoin = !room.match && openSeats > 0;
-  const canSpectate = spectators < MAX_SPECTATORS;
+  const canSpectate = spectators < maxSpectators;
   let unavailableReason = null;
   if (room.match) unavailableReason = 'in_match';
   else if (openSeats <= 0) unavailableReason = 'full';
@@ -62,7 +63,7 @@ export function buildRoomSummary(room, serverId) {
     openSeats,
     maxSeats: MAX_SEATS,
     spectators,
-    maxSpectators: MAX_SPECTATORS,
+    maxSpectators,
     status,
     canJoin,
     canSpectate,

@@ -10,7 +10,7 @@ import { COLS } from '../constants.js';
 import { DIR_VEC } from '../dir.js';
 import { hypot } from '../detmath.js';
 import {
-  hurt, elem, areaAllies, allTargets, remainingRoute, lpLoss, canCast, castSlot, watchDeaths,
+  hurt, elem, areaAllies, allTargets, lpLoss, canCast, castSlot, watchDeaths,
 } from './enemies/helpers.js';
 import { skill, blinkForward } from './enemies/archetypes.js';
 
@@ -33,8 +33,8 @@ const ARMOR_HIT = 0.7;
 const SLAM_RADIUS = 0.9;
 /** [ASSUMED] 后兽 blink distance (the skill blackboard has no distance). */
 const BLINK_DIST = 2;
-/** [ASSUMED] 并济 splash around the locked operator. */
-const PUNISH_RADIUS = 1.25;
+/** 并济 splash around the locked operator: enemy_dyjsww_punish_aoe is AOEDamage radius 1.5 (excludeTarget). */
+const PUNISH_RADIUS = 1.5;
 
 const num = (v, d) => {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
@@ -109,15 +109,25 @@ function nearestAlly(b, src, from, range, seen) {
   return best;
 }
 
-function highestBlock(b) {
-  let best = null;
+/**
+ * 【洪流攻势】 targets (PRTS 假想敌：械): on each player's field the ally with the most block, ties to the highest 仇恨
+ * (the later deployed: targeting.js aggro), then the lower id; at most `cap` fields (SommonSquad batch_max_target 2,
+ * max_target 1 per field), in player order.
+ */
+function squadTargets(b, cap) {
+  const best = new Map();
+  const aggro = (u) => u.aggroSeq || u.deploySeq || 0;
   for (const u of b.allies()) {
     if (!u.alive) continue;
+    const k = String(u.ownerId ?? '');
+    const o = best.get(k);
     const blk = u.s.blockCnt;
-    if (!best || blk > best.s.blockCnt || (blk === best.s.blockCnt && u.id < best.id)) best = u;
+    if (!o || blk > o.s.blockCnt || (blk === o.s.blockCnt && (aggro(u) > aggro(o) || (aggro(u) === aggro(o) && u.id < o.id)))) best.set(k, u);
   }
-  return best;
+  return [...best.keys()].sort().map((k) => best.get(k)).slice(0, Math.max(0, cap));
 }
+/** Up, right, down, left of a tile (rows grow upward on the field: tiles.js deploy order). */
+const SQUAD_SIDES = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 
 function spawnGear(b, boss, at, key) {
   if (!key || !at) return null;
@@ -267,9 +277,19 @@ function kitMech(ab) {
   const jumps = tv(ab, 'Summon.attack@hit_times', 0);
   const chainScale = tv(ab, 'Summon.attack@chain.atk_scale', 0.8);
   const squad = ab.sk.SommonSquad;
-  const squadN = squad ? Math.min(bb(squad, 'cnt', 4), bb(squad, 'batch_max_target', 2)) : 0;
+  // 【洪流攻势】 (PRTS 假想敌：械; acfnc[skill] SummonEnemiesAverageOnTilesToNearestEndPoint _summonCnt 4 = cnt): one
+  // highest-block ally on each player's field (batch_max_target 2 fields, max_target 1 each), then one 量变之械 on each of
+  // its four sides — up, right, down, left —, a side a walking enemy cannot stand on skipped. Until round 84 two gears
+  // (min(cnt, batch_max_target)) came on the one highest-block ally of the whole field.
+  const squadSides = squad ? Math.min(SQUAD_SIDES.length, Math.max(0, bb(squad, 'cnt', 4))) : 0;
+  const squadFields = squad ? bb(squad, 'batch_max_target', 2) : 0;
   return [
     {
+      // Hidden 械 (enemy_9029_acfnc_2 description): 「出场时召唤冲击之械」. The base form has
+      // Armor.hp_ratio and summons only after it falls under that ratio; the hidden record has no hp_ratio.
+      spawn(b, e) {
+        if (e.defId === MECH_2) spawnArmorPair(b, e);
+      },
       tick(b, e, a) {
         if (!halfRatio || a.armed || !(e.hpRatio < halfRatio)) return;
         a.armed = true;
@@ -308,11 +328,18 @@ function kitMech(ab) {
       spawnArmorPair(b, e);
     }),
     timed(squad, (b, e) => {
-      const ally = highestBlock(b);
-      if (!ally || !(squadN > 0)) return;
+      if (!(squadSides > 0)) return;
       const key = sv(squad.bs, 'enemy_key') || gearKey;
-      for (let i = 0; i < squadN; i++) spawnGear(b, e, ally, key);
-    }, { cond: (b) => !!highestBlock(b) }),
+      for (const ally of squadTargets(b, squadFields)) {
+        const r0 = Number.isInteger(ally.tileR) ? ally.tileR : Math.round(ally.y);
+        const c0 = Number.isInteger(ally.tileC) ? ally.tileC : Math.round(ally.x);
+        for (const [dr, dc] of SQUAD_SIDES.slice(0, squadSides)) {
+          const r = r0 + dr, c = c0 + dc;
+          if (!b.grid.walkable(r, c)) continue;                 // 对应地块不可通行时取消该地块的召唤
+          spawnGear(b, e, { x: c, y: r }, key);
+        }
+      }
+    }, { cond: (b) => squadTargets(b, squadFields).length > 0 }),
   ];
 }
 
@@ -588,15 +615,12 @@ function kitBeast(ab) {
   const combat = ab.sk.CombatAoe;
   return [
     {
+      // 矩兽 comes alone: level_act3autochess_h07_11 / _s name no 后兽 (enemyDbRefs, waves, branches). Spawning one here
+      // (from the handbook link only) gave the field its 【自化】: every escort it touched hit all allies (全场) + 1 LP.
       spawn(b, e) {
         e.profile.noAttack = true;
         const v = -(tv(ab, 'Huge.one_minus_status_resistance', -0.8));
         b.applyStatus(e, 'resist', { source: e, value: v > 0 ? Math.min(1, v) : 0.5 });
-        if (!b.aliveEnemies().some((o) => o !== e && o.defId === TAIL)) {
-          const route = remainingRoute(e);
-          route.start = [e.y, e.x + 1];
-          b.spawnEnemy(TAIL, partOpts(e, [e.y, e.x + 1], route));
-        }
       },
       tick(b, e, a, dt) {
         // No hp_ratio key on this record: overload once below half health [ASSUMED].

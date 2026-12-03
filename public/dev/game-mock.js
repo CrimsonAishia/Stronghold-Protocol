@@ -10,6 +10,7 @@ import { html, UiHosts } from '/js/ui/components.js';
 import { ToastHost, toast } from '/js/ui/toasts.js';
 import { ConnectionBanner } from '/js/ui/connBanner.js';
 import { GuideHost } from '/js/ui/guide.js';
+import { ThemeScreenHost } from '/js/screens/themeScreen.js';
 import { GameScreen } from '/js/screens/game.js';
 import { store, emptyMatch, selectRoute } from '/js/store.js';
 import { net, NetError } from '/js/net.js';
@@ -109,7 +110,8 @@ function refreshPrivate() {
   const p = S.priv;
   p.deployCount = p.board.filter((x) => x.kind === 'chess').length;
   p.bonds = computeBonds(p);
-  p.canReady = !p.personalChoice && !p.temp.some(Boolean);
+  p.canReady = p.alive !== false && !p.personalChoice && !p.commandDraft && S.pub.phase === PHASE.PREP
+    && (data.get('config')?.version?.family === 'regulation' || !p.temp.some(Boolean));
   const upg = [5, 8, 11, 12, 13];
   p.shop.maxLevel = 6;
   if (p.shop.upgradePrice == null) p.shop.upgradePrice = upg[p.shop.level - 1] ?? 0;
@@ -215,6 +217,32 @@ function buildState() {
   // second seat on 3 (level 1); in a leader fight the leader-damage levels too (setPhase)
   if (VARIANTS.has('badges')) Object.assign(players[0], { winStreak: 6, winStreakLevel: 2 }), Object.assign(players[1], { winStreak: 3, winStreakLevel: 1 });
 
+  // a teammate eliminated: their flyout row stays empty while the others still show bonds / operators
+  if (VARIANTS.has('teammatedead')) { players[1].alive = false; players[1].status = 'dead'; players[1].lp = 0; }
+  // 「同盟盟约速查」 (PR #922): every seat's activated bonds + the drafted strategy, and the own board as
+  // m.private.boardOps. The teammates' operators come from the mock's g.peek answer (mockRequest, like
+  // server/match/match/peek.js: a snapshot of every other seat when the flyout opens). The data is always present, so
+  // opening the toggle by hand matches `?variant=flyout`; `flyout,teammatedead` (or `flyout,dead`) leaves the eliminated
+  // seat's row empty, as the server does with `boardOps: []`.
+  const shown = data.list('bonds').filter((b) => b.weight > 0 && !disabled.has(b.bondId)).slice(0, 14);
+  players.forEach((p, i) => {
+    p.bonds = shown.map((b, k) => {
+      const thresholds = b.thresholds || [2];
+      const count = thresholds[0] + ((k + i) % 2);
+      let tier = 0;
+      for (const t of thresholds) if (count >= t) tier++;
+      return { bondId: b.bondId, count, active: tier > 0, tier, layers: 12 + ((k * 7 + i * 5) % 40), thresholds };
+    });
+  });
+  // `eq`: the kinds of the items each operator carries (0 normal, 1 fused — the official white / yellow bars), a fixed
+  // pattern so the screenshots show every case
+  const EQ = [[0], [], [0, 1], [1], [0, 0], [], [0, 0, 1]];
+  priv.boardOps = priv.alive === false ? [] : board.filter((x) => x.kind === 'chess').map((x, k) => {
+    const rec = data.lookup('chess', x.id);
+    const eq = EQ[k % EQ.length];
+    return { id: rec?.charId || x.id, ...(x.golden ? { golden: 1 } : {}), ...(eq.length ? { eq } : {}) };
+  });
+
   const pub = {
     phase: PHASE.PREP, round: 6, lastRound: 14, bossRound: 14, hiddenRound: 15, deadline: Date.now() + 74000, serverNow: Date.now(), modeId: 'mode_multi_hard', difficulty: 'HARD',
     stageId: STAGE_ID, factions: ['FLY', 'TIMES', 'SPECIAL'], disabledBonds: [...disabled], bannedChess: banned, bossId: 'boss_5',
@@ -289,8 +317,10 @@ function mockLoadout(board, slots) {
 // ---- phases ---------------------------------------------------------------------------------------------------------
 function setPhase(phase, variant) {
   stopBattle();
-  buildState();
+  // the switcher's variants must be in place before buildState: it is what applies `dead`, `flyout`'s bonds / boardOps,
+  // `temp`, `loadout` … (adding them afterwards left those presets empty; only a URL `?variant=` did anything)
   for (const v of (variant || '').split(',').filter(Boolean)) VARIANTS.add(v);
+  buildState();
   if (VARIANTS.has('reward') && !S.priv.shop.rewardOffer) S.priv.shop.rewardOffer = { tier: 5, slots: shuffle(visibleChess(5)).slice(0, 3).map((c) => ({ kind: 'chess', id: c.chessId, price: 0, sold: false })) };
   if (VARIANTS.has('temp') && !S.priv.temp.some(Boolean)) { S.priv.temp[0] = chessPiece(pick(S.pool)); S.priv.temp[1] = itemPiece(shopItems()[2]); }
   applyGapVariants();
@@ -408,9 +438,9 @@ function startCombat(phase) {
     if (leakMock) { leftOf('p1', 13); leftOf('p4', 3); pub.players[0].status = 'done'; pub.players[2].status = 'helping'; } else leftOf('p3', 12);
   }
   // the result box after a 联防 (server settle → m.public.uniteResult, ui/gameLogic/phases.js uniteResultBox; GitHub #235):
-  // ?phase=SETTLE&variant=unite — you (p1) leaked and the helpers stopped every enemy: nobody paid → 全员无伤！;
+  // ?phase=SETTLE&variant=unite — you (p1) leaked and the helpers stopped every enemy: nobody paid → 完美作战！;
   // `unite,through` — 3 got through and you were charged 3 → 生命值减少 −3; `unite,through,helper` — you HELPED, a
-  // teammate leaked and paid → the official title alone (全员无伤！ would be false for that teammate); `unite,dead` — you
+  // teammate leaked and paid → the official title alone (完美作战！ would be false while that teammate paid); `unite,dead` — you
   // were eliminated before the round, so `losses` (alive players only, like the server) does not list you → no box.
   // Without `unite` the SETTLE view has no uniteResult: the round's own battle result box takes over (battleResultBox).
   if (phase === PHASE.SETTLE && VARIANTS.has('unite')) {
@@ -735,11 +765,8 @@ async function mockRequest(t, f = {}) {
       return {};
     }
     case 'g.watch': {
-      // server Match.watch rules: the other pair's boss field is hidden from a fighting player; no dead targets
+      // Match.watch also permits the other boss pair's live field; no dead prep targets
       const target = (pub.fields || []).find((x) => x.fieldId === f.fieldId);
-      const mine = (pub.fields || []).find((x) => x.players.includes(ME));
-      const meAlive = pub.players.find((x) => x.playerId === ME)?.alive !== false;
-      if (target && (target.kind === 'boss' || target.kind === 'hidden') && meAlive && mine && mine.fieldId !== target.fieldId) fail('BAD_TARGET');
       if (!target && String(f.fieldId).startsWith('n:') && pub.players.find((x) => x.playerId === f.fieldId.slice(2))?.alive === false) fail('BAD_TARGET');
       if ([PHASE.COMBAT, PHASE.UNITE, PHASE.FINAL_ASSAULT, PHASE.HIDDEN_CORE, PHASE.SETTLE].includes(pub.phase)) {
         const cur = store.get().match.field;
@@ -753,6 +780,23 @@ async function mockRequest(t, f = {}) {
           const theirs = S.priv.nextEnemies.filter((e) => e.source !== 'bounty').slice(0, 3).map((e) => ({ ...e, gate: 'upper', count: e.count + 1 }));
           store.patch('match', { field: { fieldId: f.fieldId, kind: 'normal', rect: { ...GEO.NORMAL_RECT }, stageId: pub.stageId, units, prep: true, nextEnemies: theirs } });
         }
+      }
+      return {};
+    }
+    // 「同盟盟约速查」: like server/match/match/peek.js, an open answers m.peek's snapshot — every other seat's on-field
+    // operators as { id: charId, golden?, eq? } ([] for an eliminated seat); a close only drops the subscription
+    case 'g.peek': {
+      if (f.open) {
+        const ops = {};
+        pub.players.forEach((x, i) => {
+          if (x.playerId === ME) return;
+          ops[x.playerId] = x.alive === false ? [] : S.pool.slice(i * 6, i * 6 + 3 + (i % 3))
+            .map((c, k) => {
+              const eq = [[0, 0], [1], [], [0, 1], [0]][(k + i) % 5];
+              return { id: c.charId, ...(k === 1 ? { golden: 1 } : {}), ...(eq.length ? { eq } : {}) };
+            });
+        });
+        store.patch('match', { peek: ops });
       }
       return {};
     }
@@ -786,6 +830,10 @@ function applyUiVariants() {
     tryPen();
   }
   if (VARIANTS.has('bond')) clickSel('.bslot .bond', 500);
+  // 同盟盟约速查 opens on a teammate's avatar (no toggle bar since 2026-11-29). The mock runs the server-combat flow, where
+  // that tap also watches the teammate's field (teamPanel.js): the own avatar then brings the own field (and the shop)
+  // back, the flyout staying open
+  if (VARIANTS.has('flyout')) { clickSel('.team__row:not(.is-self) .team__btn', 500); clickSel('.team__row.is-self .team__btn', 900); }
   if (VARIANTS.has('emote')) {
     clickSel('.ewheel__btn', 400);
     setTimeout(() => {
@@ -808,7 +856,7 @@ function applyUiVariants() {
 // ---- switcher --------------------------------------------------------------------------------------------------------------
 const SWITCH = [
   ['INFO_CHECK', PHASE.INFO_CHECK, ''], ['BAND_DRAFT', PHASE.BAND_DRAFT, ''], ['BAND_DRAFT solo', PHASE.BAND_DRAFT, 'solo'],
-  ['BATTLE_CHECK', PHASE.BATTLE_CHECK, ''], ['PREP', PHASE.PREP, ''], ['PREP + reward', PHASE.PREP, 'reward'],
+  ['BATTLE_CHECK', PHASE.BATTLE_CHECK, ''], ['PREP', PHASE.PREP, ''], ['PREP + 盟约速查', PHASE.PREP, 'flyout'], ['PREP 速查 + 队友淘汰', PHASE.PREP, 'flyout,teammatedead'], ['PREP + reward', PHASE.PREP, 'reward'],
   ['PREP + temp', PHASE.PREP, 'temp'], ['PREP frozen', PHASE.PREP, 'frozen'], ['PREP dead', PHASE.PREP, 'dead'],
   ['PREP boss (L)', PHASE.PREP, 'boss'], ['PREP boss (R)', PHASE.PREP, 'bossR'], ['PREP 标准 同构体 + 调和', PHASE.PREP, 'funny,morph,harmony'],
   ['SP bounty', PHASE.SP_DRAFT, 'bounty'], ['SP supply', PHASE.SP_DRAFT, 'supply'], ['SP shop', PHASE.SP_DRAFT, 'shop'], ['SP tactic', PHASE.SP_DRAFT, 'tactic'], ['SP solo', PHASE.SP_DRAFT, 'solo'],
@@ -866,7 +914,7 @@ async function boot() {
   installAudio({ getManifest: () => data.get('assets'), subscribe: store.subscribe, getState: store.get, selectRoute, seasonOf: musicSeason, settings: settingsStore.get() });
   const phase = params.get('phase') || 'PREP';
   setPhase(PHASE[phase] || PHASE.PREP, params.get('variant') || '');
-  render(html`<div class="app-root"><div class="app-bg" aria-hidden="true"></div><${GameScreen} /><${ConnectionBanner} /><${ToastHost} /><${UiHosts} /><${GuideHost} /></div>`, document.getElementById('app'));
+  render(html`<div class="app-root"><div class="app-bg" aria-hidden="true"></div><${GameScreen} /><${ConnectionBanner} /><${ToastHost} /><${UiHosts} /><${GuideHost} /><${ThemeScreenHost} /></div>`, document.getElementById('app'));
   renderBar();
   store.subscribe(() => renderBar());
   globalThis.__MOCK__ = { store, S: () => S, setPhase, mutate: (fn) => { fn(S); refreshPrivate(); }, pushPublic: () => pushPublic(),

@@ -276,7 +276,7 @@ test('chnut S1 heals HP by ATK and element by trait scale times the ground talen
   h.step();
   assert.ok(open(h.unit(1)));
   assert.equal(h.unit(2).hp, 1319);
-  approx(h.unit(2).elem.burn, 1000 - 319 * 2 * 1.13, 1e-4, 'S1 element');
+  approx(h.unit(2).elem.burn, 1000 - 319 * 0.5 * 2 * 1.13, 1e-4, 'S1 element');
 });
 
 test('chnut S2 boosts the second heal of the same patient', () => {
@@ -825,6 +825,48 @@ test('acrbot S1 swings at an ally in the extended range', () => {
   assert.equal(h.unit(3).hp, h.unit(3).s.maxHp);
 });
 
+test('acrbot takes up to her block count of targets: enemies normally, enemies then allies in S1 (#960)', () => {
+  // charpack char_618_acrbot: _limitTargetNum 0 + _limitedMaxTargetNumToBlockedCnt 1 in both modes → block 3 + talent 1 = 4
+  const plain = battle([op(1, ID.acrbot, 5, 0)]);
+  const a = foe(plain.battle, 9, 6, { hp: 50000, atk: 0 });
+  const b = foe(plain.battle, 9, 7, { hp: 50000, atk: 0 });
+  const far = foe(plain.battle, 9, 8, { hp: 50000, atk: 0 });
+  plain.step();
+  assert.equal(plain.unit(1).stats.attacks, 1);
+  approx(lost(50000, a), 691 * 1.6, 1e-4, 'normal: first enemy');
+  approx(lost(50000, b), 691 * 1.6, 1e-4, 'normal: second enemy in range');
+  assert.equal(far.hp, 50000, 'out of range');
+
+  // S1: two enemies and an ally in range — all three (count 4)
+  const h = battle([op(1, ID.acrbot, 5, 0), op(2, ID.varkis, 7, 0)]);
+  const e1 = foe(h.battle, 9, 6, { hp: 50000, atk: 0 });
+  const e2 = foe(h.battle, 9, 7, { hp: 50000, atk: 0 });
+  h.battle.on('battleStart', () => {
+    const ally = h.unit(2);
+    h.battle.addBuff(ally, { key: 'test:hp', mods: { hpFlat: 20000 } });
+    ally.hp = ally.s.maxHp * 0.5;
+    h.battle.addBuff(ally, { key: 'test:disarm', duration: 30, flags: { disarm: true } });
+    assert.ok(open(h.unit(1)));
+  });
+  h.step();
+  const swing = 691 * 1.6 * 2.6;
+  assert.equal(h.unit(1).stats.attacks, 1);
+  approx(lost(50000, e1), swing, 1e-4, 'S1 e1');
+  approx(lost(50000, e2), swing, 1e-4, 'S1 e2');
+  approx(lost(h.unit(2).s.maxHp * 0.5, h.unit(2)), swing - 258, 1e-4, 'S1 ally');
+
+  // S1 with four enemies in range: the count is spent on them, the ally is spared [ASSUMED: enemies first]
+  const full = battle([op(1, ID.acrbot, 5, 0), op(2, ID.varkis, 7, 0)]);
+  const four = [6, 6, 7, 7].map((c) => foe(full.battle, 9, c, { hp: 50000, atk: 0 }));
+  full.battle.on('battleStart', () => {
+    full.battle.addBuff(full.unit(2), { key: 'test:disarm', duration: 30, flags: { disarm: true } });
+    assert.ok(open(full.unit(1)));
+  });
+  full.step();
+  for (const e of four) approx(lost(50000, e), swing, 1e-4, 'S1 four enemies');
+  assert.equal(full.unit(2).hp, full.unit(2).s.maxHp, 'no room left for the ally');
+});
+
 test('acrbot death splash uses stripped ATK and a retreat does not splash', () => {
   assert.equal(rec('acrbot').talents[0].bb.atk_scale, 1.5);
   assert.equal(rec('acrbot').talents[0].bb.stun, 5);
@@ -909,4 +951,31 @@ test('the ten operators fight for 60s without a sim error', () => {
     assert.ok(u.hp >= 0 && u.hp <= u.s.maxHp + 1e-6, `${u.defId} hp ${u.hp}/${u.s.maxHp}`);
   }
   h.invariants();
+});
+
+test('acrbot S1 opens with an enemy in range before any hit, in a battle and in 联防 (§37.393: DEFAULT over the 重装 row)', () => {
+  // The data's 重装 row is TAKE_DAMAGE ("受到伤害时释放技能"): a full bar waited for a hit, so in 联防 — few leaks, killed
+  // before they strike — her bar never dropped (owner playtest 2026-11-30; official screenshot on PR #1007).
+  assert.equal(rec('acrbot').skills[0].trigger?.rawRule ?? 'TAKE_DAMAGE', 'TAKE_DAMAGE');
+  for (const kind of ['normal', 'unite']) {
+    const h = makeBattle({
+      kind, seed: 1, autoFinish: false, timeLimit: 40, data: new DataSource(V3), flags: { dpInit: 0, dpPerSec: 0 },
+      units: [{ uid: 1, chessId: ID.acrbot, row: 9, col: 5, skillIndex: 0, carryState: { sp: 21, hpPct: 1 } }],
+    });
+    const e = foe(h.battle, 9, 6, { hp: 1e7, atk: 0 });
+    let opened = null;
+    for (let t = 0; t < 12 && opened == null; t += 0.5) {
+      h.run(0.5);
+      if (h.unit(1).skill.active) opened = h.battle.time;
+    }
+    const u = h.unit(1);
+    assert.ok(opened != null, `${kind}: S1 opened with ${e.key ?? 'an enemy'} in range`);
+    assert.equal(u.hp, u.s.maxHp, `${kind}: no hit taken`);
+  }
+  // nobody in range: the full bar keeps (the basic strategy needs an enemy)
+  const idle = battle([op(1, ID.acrbot, 5, 0)]);
+  foe(idle.battle, 9, 9, { hp: 1e7, atk: 0 });
+  idle.battle.on('battleStart', () => idle.unit(1).skill.gainSp(9999, 'test'));
+  idle.run(6);
+  assert.equal(idle.unit(1).skill.active, false);
 });

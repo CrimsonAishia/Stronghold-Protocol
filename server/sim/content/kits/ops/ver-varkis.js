@@ -22,8 +22,17 @@ function pourBarrier(battle, unit, add, capRatio) {
   const cur = unit.findBuff(BARRIER);
   const next = Math.min(cap, (cur ? cur.shield : 0) + add);
   if (cur) { cur.shield = next; return; }
-  const buff = battle.addBuff(unit, { key: BARRIER, shield: next });
-  if (buff && unit.mem.varkisDecay) buff.onTick = (ctx) => decayBarrier(ctx, num(unit.mem.varkisRate));
+  const buff = battle.addBuff(unit, {
+    key: BARRIER, shield: next,
+    onRemove: () => {
+      // cosmetic fx (round 87): the shield loop stops when this buff is removed. No number changes.
+      battle.fx('varkisShieldEnd', { x: unit.x, y: unit.y, id: unit.id, skill: 'varkis:shield' });
+    },
+  });
+  if (!buff) return;
+  // cosmetic fx (round 87): a new barrier only. A refresh of the one already held takes the path above.
+  battle.fx('varkisShield', { x: unit.x, y: unit.y, id: unit.id, skill: 'varkis:shield' });
+  if (unit.mem.varkisDecay) buff.onTick = (ctx) => decayBarrier(ctx, num(unit.mem.varkisRate));
 }
 
 function decayBarrier({ battle, unit, buff, dt }, rate) {
@@ -46,7 +55,7 @@ function installMinos(battle, unit, scale) {
       for (const s of list) if (s.scale > best && up(s.unit)) best = s.scale;
       if (!(best > 1) && best !== 0) return;
       if (!(best > 0) || ctx.target.hpRatio > atk.hpRatio) return;
-      dmg.mul *= best;
+      dmg.amount *= best; // the talent raises ATK before DEF / RES mitigation
     });
   }
   list.push({ unit, scale });

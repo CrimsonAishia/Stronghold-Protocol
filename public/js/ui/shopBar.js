@@ -30,10 +30,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../vendor/hooks.module.js';
 import { html, Icon, HexBadge, TierChip, Tooltip, MicroLabel, Fragment } from './components.js';
 import { OperatorImage, Img, BondGlyph, CoinGlyph, GIcon, RichText } from './gameComponents.js';
-import { priceTone, mergeProgress, mergeTarget, shopBlockReason, chessLoadout, offerHeader, briefingBondTip, ownStandIn, standInLoadout, standInLabel, standInTip, standInForText, ownDiyRecord, diyGetter } from './gameLogic.js';
+import { priceTone, mergeProgress, mergeHint, shopBlockReason, chessLoadout, offerHeader, briefingBondTip, ownStandIn, standInLoadout, standInLabel, standInTip, standInForText, ownDiyRecord, diyGetter } from './gameLogic.js';
 import { itemIconUrl, profIconUrl, profMarkUrl, uiUrl, skillIconUrl, skillRecordIconUrl, moduleTypeIconUrl } from './assetUrls.js';
 import { data, localAsset } from '../data.js';
 import { hotkeyLabelOf, useSettings } from './settings.js';
+import { settingsStore } from './settingsStore.js';
 import { themePack } from '../uiTheme.js';
 import { mountThemeCharacter } from './themeCharacter.js';
 import { themeCharacterKey } from '../../../shared/uiTheme.js';
@@ -118,11 +119,8 @@ export function splitShopSlots(slots, layout = null) {
  * Where a merge-completing buy sends the elite (DESIGN §20.11), null when the card completes no merge: the 可晋升 tag's
  * title, and a line of the detail card the first tap opens — a touch screen never shows a title (QA 6b).
  */
-export function mergeHint(priv, chessId) {
-  const prog = mergeProgress(priv, chessId, LOOKUPS.getChess);
-  if (!(prog.copies > 0 && prog.copies + 1 >= prog.need)) return null;
-  return mergeTarget(priv, chessId, LOOKUPS.getChess) ? t('精锐干员将出现在作战区原位置') : t('精锐干员将进入整备区');
-}
+// mergeHint lives in ui/gameLogic/shop.js (gameLogic.js re-exports it); this alias keeps the old import path.
+export { mergeHint };
 
 /**
  * Whether a shop card shows its frost: its own slot's `frozen` (m.private shop.slots[i].frozen) — the 冻结 toggle copies onto
@@ -132,10 +130,12 @@ export function mergeHint(priv, chessId) {
  */
 export const slotFrozen = (slot, toggle = false) => !!slot?.frozen || !!toggle;
 
-/** The armed (first-tapped) card's confirm strip: 确认购买 / 确认选择, or 无法购买 + why. */
-function ArmedTag({ reason, free }) {
+/** The armed (first-tapped) card's confirm strip: 确认购买, or 无法购买 + why. A free reward pick reads the same
+ * 确认购买: the official client's first tap says so for every shop card (docs/research/09-ux-official.md "Buy"),
+ * so neither the DOM bar nor the canvas branches on `free` for the text. */
+function ArmedTag({ reason }) {
   if (reason) return html`<span class="scard__confirm is-no" role="status"><b>${t('无法购买')}</b><small>${reason}</small></span>`;
-  return html`<span class="scard__confirm" role="status"><b>${free ? t('确认选择') : t('确认购买')}</b><small>${t('再次点击')}</small></span>`;
+  return html`<span class="scard__confirm" role="status"><b>${t('确认购买')}</b><small>${t('再次点击')}</small></span>`;
 }
 
 /**
@@ -153,9 +153,15 @@ export function ChessCard({ slot, idx, priv, frozen = false, reason = null, free
   const si = c0 && !dr ? ownStandIn(c0, priv, data.get('backups')) : null;
   const c = dr || si || c0;
   const m = data.get('assets');
+  // 设置 → 外观「卡面技能图标展示」 (shopSkillIcon, default off): the official cards carry no skill icon (the owner,
+  // 2026-11-29); the badge shows the 干员调配 skill only for a player who asks for it
+  // read, not subscribed: ChessCard is also called as a plain function; ShopBar's useSettings() re-renders it on a change
+  const skillIcon = settingsStore.get().shopSkillIcon === true;
   const tier = c?.tier ?? 1;
   const prog = mergeProgress(priv, slot.id, (id) => data.lookup('chess', id));
-  const hint = mergeHint(priv, slot.id);
+  // The same resolver as the pips: the merge need (upgradeNum) lives on the chess record, so the tag would otherwise
+  // fall back to three copies and miss an operator that merges at two (风丸, chess_char_2_11_a).
+  const hint = mergeHint(priv, slot.id, (id) => data.lookup('chess', id));
   const willMerge = !!hint;
   // §37.201: an operator the player already holds (≥ 1 copy on the board, the bench or the temp row) — the official card's
   // repeated-operator effect (autochess_shop_card_item _repeatedFxNode), in 盟约 and 规程 alike (the owner, 2026-11-14)
@@ -187,7 +193,7 @@ export function ChessCard({ slot, idx, priv, frozen = false, reason = null, free
       </span>` : null}
       ${si ? html`<span class="scard__standin" data-standin=${si.charId} data-for=${c0.chessId} title=${standInTip(si, c0.name)}>${standInLabel(si)}</span>` : null}
       ${dr ? html`<span class="scard__diy" data-diy=${dr.charId} title=${t('自选编队：{name}（只在你的商店出现）', { name: dr.name })}>${t('自选')}</span>` : null}
-      ${lo?.skill ? html`<${SkillBadge} chess=${c} lo=${lo} standIn=${!!si} />` : null}
+      ${skillIcon && lo?.skill ? html`<${SkillBadge} chess=${c} lo=${lo} standIn=${!!si} />` : null}
       ${face ? html`<span class="scard__namebar" style=${face.namebar}>
         <span class="scard__plate">
           <${Img} src=${profMarkUrl(m, c?.profession)} class="scard__prof" fallback=${html`<span class="scard__prof is-pending" aria-hidden="true"></span>`}
@@ -202,7 +208,7 @@ export function ChessCard({ slot, idx, priv, frozen = false, reason = null, free
       ${repeatFx}
       ${willMerge ? html`<span class="scard__mergetag" title=${hint}>${t('可晋升')}</span>` : null}
       ${frozen ? html`<span class="scard__ice" aria-hidden="true"><${Icon} name="snow" /></span>` : null}
-      ${armed ? html`<${ArmedTag} reason=${reason} free=${free} />` : null}
+      ${armed ? html`<${ArmedTag} reason=${reason} />` : null}
     </button>`;
     return reason && reason !== t('已售出') && !armed ? html`<${Tooltip} text=${reason} block=${true} class="scard-wrap">${button}<//>` : button;
   }
@@ -224,7 +230,7 @@ export function ChessCard({ slot, idx, priv, frozen = false, reason = null, free
     ${si ? html`<span class="scard__standin" data-standin=${si.charId} data-for=${c0.chessId} title=${standInTip(si, c0.name)}>${standInLabel(si)}</span>` : null}
     ${dr ? html`<span class="scard__diy" data-diy=${dr.charId} title=${t('自选编队：{name}（只在你的商店出现）', { name: dr.name })}>${t('自选')}</span>` : null}
     <span class="scard__body">
-      ${lo?.skill ? html`<${SkillBadge} chess=${c} lo=${lo} standIn=${!!si} />` : null}
+      ${skillIcon && lo?.skill ? html`<${SkillBadge} chess=${c} lo=${lo} standIn=${!!si} />` : null}
       <span class="scard__name">${c?.name || slot.id}</span>
       <span class="scard__bonds">
         ${bonds.slice(0, 3).map((b) => {
@@ -241,7 +247,7 @@ export function ChessCard({ slot, idx, priv, frozen = false, reason = null, free
     ${repeatFx}
     ${willMerge ? html`<span class="scard__mergetag" title=${hint}>${t('可晋升')}</span>` : null}
     ${frozen ? html`<span class="scard__ice" aria-hidden="true"><${Icon} name="snow" /></span>` : null}
-    ${armed ? html`<${ArmedTag} reason=${reason} free=${free} />` : null}
+    ${armed ? html`<${ArmedTag} reason=${reason} />` : null}
   </button>`;
   return reason && reason !== t('已售出') && !armed ? html`<${Tooltip} text=${reason} block=${true} class="scard-wrap">${card}<//>` : card;
 }
@@ -292,7 +298,7 @@ export function ItemCard({ slot, idx, frozen = false, reason = null, free = fals
         <span class="scard__name" style=${{ ...face.item.name, color: face.item.nameColor, fontSize: `${face.item.nameFontSize}rem` }}><span class="scard__nametxt">${it?.name || slot.id}</span></span>
       </span>` : html`<span class="scard__namebar"><span class="scard__name">${it?.name || slot.id}</span></span>`}
       ${frozen ? html`<span class="scard__ice" aria-hidden="true"><${Icon} name="snow" /></span>` : null}
-      ${armed ? html`<${ArmedTag} reason=${reason} free=${free} />` : null}
+      ${armed ? html`<${ArmedTag} reason=${reason} />` : null}
     </button>`;
     return reason && reason !== t('已售出') && !armed ? html`<${Tooltip} text=${reason} block=${true} class="scard-wrap">${button}<//>` : button;
   }
@@ -313,7 +319,7 @@ export function ItemCard({ slot, idx, frozen = false, reason = null, free = fals
       <span class="scard__idesc"><${RichText} text=${itemText(it)} /></span>
     </span>
     ${frozen ? html`<span class="scard__ice" aria-hidden="true"><${Icon} name="snow" /></span>` : null}
-    ${armed ? html`<${ArmedTag} reason=${reason} free=${free} />` : null}
+    ${armed ? html`<${ArmedTag} reason=${reason} />` : null}
   </button>`;
   return reason && reason !== t('已售出') && !armed ? html`<${Tooltip} text=${reason} block=${true} class="scard-wrap">${card}<//>` : card;
 }
@@ -378,7 +384,7 @@ function LevelCard({ shop, reason, armed = false, onTap }) {
   const max = lv >= (shop?.maxLevel ?? 6);
   const price = shop?.upgradePrice ?? 0;
   // A theme's shop_level_N sprite carries 「LEVEL」 and the numeral; with it the frame below is only for screen readers
-  return html`<button type="button" class=${cx('lvcard', lvMark, max && 'is-max', reason && 'is-disabled', armed && 'is-armed')} onClick=${() => !reason && onTap()}
+  return html`<button type="button" class=${cx('lvcard', lvMark, max && 'is-max', reason && 'is-disabled', armed && 'is-armed')} onClick=${() => onTap()}
       title=${levelTitle(reason, armed, price)} aria-disabled=${reason ? 'true' : 'false'}
       aria-pressed=${String(!!armed)}>
     ${!max ? html`<${HexBadge} value=${price} tone=${reason && reason !== t('调度中心已达最高等级') ? 'dark' : 'gold'} size="md" class="lvcard__price" />` : null}
@@ -404,7 +410,7 @@ function RegLevelCard({ shop, reason, armed = false, onTap, themeId }) {
   const model = regUpgradeModel(data.get('local')?.groups, themeId, { level: lv, state: max ? 'max' : reason ? 'disable' : 'normal', armed });
   const label = max ? t('已满级') : armed ? t('确认升级') : t('升级');
   return html`<button type="button" class=${cx('lvcard', 'lvcard--reg', 'lvcard--up', max && 'is-max', reason && 'is-disabled', armed && 'is-armed')} data-up=${model.theme} data-lv=${lv}
-      style=${{ '--up-cost': model.cost }} onClick=${() => !reason && onTap()}
+      style=${{ '--up-cost': model.cost }} onClick=${() => onTap()}
       title=${levelTitle(reason, armed, price)} aria-disabled=${reason ? 'true' : 'false'} aria-pressed=${String(!!armed)}>
     <span class="rup">
       ${model.parts.map((p, i) => (p.kind === 'tip' ? html`<span key=${`t${i}`} class="lvcard__label rup__tip" style=${p.style}>${label}</span>`
@@ -515,10 +521,14 @@ function FundsChar({ character }) {
 }
 
 /**
- * 规程: the shop cluster grows leftwards with its slots. Its scale (css --reg-k-max, 1.3 on a desktop) shrinks towards 1
- * so the cluster never runs under the bottom-left corner buttons (.gm__corner): five operator slots, the equipment slot,
- * the level box and the character card are wider than 1.3× allows at 16:9. A narrow screen keeps its own --reg-k-max (1).
+ * 规程: the shop cluster grows leftwards with its slots. Its scale (css --reg-k-max, 1.3) shrinks so the cluster never
+ * runs under the bottom-left corner buttons (.gm__corner): five operator slots, the equipment slot, the level box and
+ * the character card are wider than 1.3× allows at 16:9. Every screen size works the same way (the owner, 2026-11-29:
+ * a phone's shop had been capped at 1× with 60 % cards); a narrow phone goes below 1× (down to REG_K_MIN) instead of
+ * wrapping, and the drawn cluster never takes more than REG_H_SHARE of the screen's height.
  */
+const REG_K_MIN = 0.6;
+const REG_H_SHARE = 0.42;
 function useRegFit(clusterRef, on) {
   useLayoutEffect(() => {
     const el = clusterRef.current;
@@ -529,11 +539,13 @@ function useRegFit(clusterRef, on) {
         const corner = document.querySelector('.gm__corner');
         const host = el.parentElement;
         const w = el.offsetWidth;
-        if (kMax <= 1 || !corner || !host || !w) { el.style.removeProperty('--reg-k'); return; }
+        const h = el.offsetHeight;
+        if (!corner || !host || !w) { el.style.removeProperty('--reg-k'); return; }
         const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 100;
         const right = host.getBoundingClientRect().right - (parseFloat(getComputedStyle(host).paddingRight) || 0);
         const avail = right - corner.getBoundingClientRect().right - 0.12 * rem;
-        el.style.setProperty('--reg-k', String(Math.max(1, Math.min(kMax, avail / w)).toFixed(3)));
+        const kH = h > 0 ? (REG_H_SHARE * (globalThis.innerHeight || 1080)) / h : kMax;
+        el.style.setProperty('--reg-k', String(Math.max(REG_K_MIN, Math.min(kMax, avail / w, kH)).toFixed(3)));
       } catch { /* layout not ready */ }
     };
     fit();
@@ -608,13 +620,20 @@ export function ShopBar({ priv, editable, collapsed, refreshBusy = false, onColl
   /** First tap arms + opens the detail; the second buys (or says why it can't). */
   const tapCard = (kind, idx, slot, detailKind, reason, buy) => {
     const key = armKey(kind, idx, slot);
-    if (armed !== key) { setArmed(key); onDetail(slot.id, detailKind, detailKind === 'chess' ? mergeHint(priv, slot.id) : null); return; }
+    if (armed !== key) { setArmed(key); onDetail(slot.id, detailKind, detailKind === 'chess' ? mergeHint(priv, slot.id, (id) => data.lookup('chess', id)) : null); return; }
     if (reason) { onRefuse?.(reason); return; }
     setArmed(null);
     onDetailClose?.();
     buy(idx);
   };
   const tapLevel = () => {
+    // A blocked 升级 (资金不足 / 调度中心已达最高等级) says why, as a refused card tap does: the official panel keeps a
+    // hotspot of its own in that state (group_upgrade/group_disable/hotspot), and the canvas shop answers the same way.
+    if (lvReason) {
+      if (armed === levelKey) setArmed(null);
+      onRefuse?.(lvReason);
+      return;
+    }
     if (armed !== levelKey) { setArmed(levelKey); return; }
     setArmed(null);
     onLevel();

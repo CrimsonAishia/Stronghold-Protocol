@@ -58,6 +58,7 @@ b.on(event, fn, { priority=0, owner } ) / b.off(...)   // hook bus (§5.4)
              items: [itemId...],                  // equipped items (golden ids when merged)
              carryState?: { hpPct, sp } | { sp } | { down: true } } ],   // unite: an operator keeps its end-of-combat HP ratio + SP, a summon its SP (no running skill);
                                                   // { down: true } = knocked out at its end: deployed, then forced out (§19.3)
+  tempLayers?: { [bondId]: n }, // unite only: frozen balance inherited from own combat
   bonds: { [bondId]: { count, active, tier, layers } },   // snapshot from bondsMeta at combat start (联防: with the layers the
                                                           // helper's own combat reached, PlayerState.bondsView — §20.15)
   bandId, playerEffects: [ EffectRef ],                   // active band/choice/team effects with battle parts
@@ -74,7 +75,8 @@ b.on(event, fn, { priority=0, owner } ) / b.off(...)   // hook bus (§5.4)
      leaked: [ { enemyKey, mods, lpr, sourcePlayerId } ],   // for unite aggregation & LP
      perfect: bool,                       // no leaks
      layerGains: { [bondId]: n },         // IN_BATTLE gains (0 if flags.layerGainsEnabled false); what was added — capped at
-                                          // the bond's room under BOND_LAYER_CAP 999 (§6.3, §20.12)
+                                          // the bond's room under BOND_LAYER_CAP 999 (§6.3, §20.12). 规程 boss/hidden set the flag true;
+                                          // SETTLE and _finishFinal both keep the map. 盟约 boss/hidden and every 联防 leave it empty.
      coins: n,                            // bounty coins earned
      damageDealt: n, bossDamage: n, healingDone: n, deaths: n,
      unitsEnd: [ { uid, hpPct, sp, alive } ] } },   // operators + board summon pieces; sp = 技力 incl. stored charges
@@ -88,7 +90,7 @@ b.on(event, fn, { priority=0, owner } ) / b.off(...)   // hook bus (§5.4)
 Base stats (from data): `maxHp, atk, def, res` (0–100), `aspd` (100 base), `bat` (base attack time, s), `blockCnt`, `rangeGrid` (ops) / `rangeRadius` (enemies, 0 = melee), `moveSpeed`, `massLevel`, `weight`, `lpr` (enemies), `dmgType` ('phys'|'arts'|'heal'|'true'), `motion` ('WALK'|'FLY'), `cost`, `respawnTime`, `spRecovery`.
 
 **Aggregation** (`units.js`, recomputed lazily when buffs change):
-- `ATK = ((base + Σflat) × (1 + Σpct) + ΣatkFinal) × Πmul` — `atkFinal` is the 最终加算 (阿戈尔's devoured base ATK, §24.7); the same shape without it for `maxHp`, `def`; the 卫戍 systems' "+X%" ATK / DEF / max HP (盟约, 策略, 装备, 机变 cards, per-layer 特质) are 直接乘算 and go into `Σpct` with the skills' "+X%" (`sim/constants.js DIRECT_BONUS_STACKING 'add'`, content/support `directMods`; PRTS 盟约记录 / 游戏数据基础, §20.10) — "提升至X%" effects (炎佑 ×1.5) and the char_attribute_mul 特质 stay in `Πmul`; `res = clamp((base + Σflat) × Πmul, 0, 100)`; `aspd = clamp(100 + Σaspd + base-100, 20, 600)` (`constants.js ASPD_MIN` 20: PRTS 数值范围 "ATTACK_SPEED 默认下限 20", §20.3).
+- `ATK = ((base + Σflat) × (1 + Σpct) + ΣatkFinal) × Πmul` — `atkFinal` is the 最终加算 (阿戈尔's devoured base ATK, §24.7); the same shape without it for `maxHp`, `def`; the 卫戍 systems' "+X%" ATK / DEF / max HP (盟约, 策略, 装备, 机变 cards, per-layer 特质) are 直接乘算 and go into `Σpct` with the skills' "+X%" (`sim/constants.js DIRECT_BONUS_STACKING 'add'`, content/support `directMods`; PRTS 盟约记录 / 游戏数据基础, §20.10) — "提升至X%" effects (炎佑 ×1.5) and the char_attribute_mul 特质 stay in `Πmul`; `res = clamp((base + Σflat) × Πmul, 0, 100)`; `aspd = clamp(100 + Σaspd + base-100, 20, 600)` (`constants.js ASPD_MIN` 20: PRTS 数值范围 "ATTACK_SPEED 默认下限 20", §20.3). A 规程 co-op round may add `aspdAdd` onto the data attack speed before this clamp (`spawns.js`). Skill-driven leaders whose data attack speed is 0 (铳 / 管 / 弦) keep that bonus on top of the floor of 20 (`bosses.js` `aspdFloor`, §37.353). [ASSUMED] 同盟标准 / 险境 / 绝境 take their added effects from the 路标档案馆 spawn preview (https://www.lubiao.wiki/tools/garrison-spawn-preview, data script https://www.lubiao.wiki/_nuxt/DQTTtovG.js); those lists add 0 attack speed. 同盟终极 remains the recorded list. Solo stays on the 下半 stack table.
 - `interval = bat × (1 + ΣbatPct) × 100 / aspd` (blackboard `base_attack_time` is treated as `batPct`, e.g. −0.3 → 70%).
 - Changing `maxHp` keeps the HP **ratio**.
 - Stats are rounded only for display; the sim keeps floats.
@@ -160,7 +162,7 @@ rear-only effect classification. Other weights and unrecorded rear angles use th
 
 ### 5.5 Combat rules (engine)
 
-- **莱塔尼亚's enemy-shaped summons** (`content/bonds/lethania.js`, §37.140): NOTE and CHORUS are allied tokens with explicit adapters, since `normalizeToken` would give these enemy records generic token defaults. A killed enemy creates one summon at the center of its death tile: NOTE normally, or CHORUS in place of NOTE at the six-operator tier according to the bond probability. At that tier, a qualifying own operator's knock-out also triggers one summon, using the same NOTE-or-CHORUS probability. The version bond blackboard supplies the probability and summon caps. The summoned owner is the bond's player, independent of the death position. [ASSUMED] On a shared field, every installed player's bond observes every enemy knock-out; the local rules do not filter by killer or field owner. These marked tokens are continuous entities: they may overlap another unit or non-deployable road, never own an `_occ` deployment slot, and are scanned separately by the blocker using their actual coordinates. A NOTE born with attackable enemies on its birth tile enters a local mode: candidates must occupy that tile and be within the selector's 0.5 raw radius plus the target collider. A target blocked by another ally remains attackable and is never stolen. If an unblocked local target is in contact and NOTE has capacity, NOTE takes the nearest eligible one through the normal block-capacity check [ASSUMED nearest tie]; without capacity it still attacks. `acquireTargets` and the attack-commit snapshot use only current birth-tile candidates until that set empties, after which NOTE returns permanently to global selection. A NOTE with no local birth candidate starts globally; CHORUS always uses global selection. CHORUS uses a strict 2.4 raw radius plus the target collider, so its blocked-target exception does not extend that range. They use four-neighbour ground BFS through terrain only, with real movement speed; friends, other pursuers and downed bodies do not block the route. Both pause while unable to act, under `noMove`, during their attack clip, or while holding an enemy. The shortest route to a selectable target and its fixed direction tie order are [ASSUMED]. When no living deployed enemy remains, each summon captures its own current tile center at the first empty-field tick (or when the field transitions from enemies present to none) and returns there. A new enemy clears that per-unit idle target. Capture happens before movement-state gates, while movement itself still respects them; both summon types are created at the death tile center before any empty-field tick. A living but unselectable enemy is not an empty field. Spawns on a non-ground death tile remain at its center, but the helper does not infer how to walk off it. The ranged record lacks an anti-air selector field, so CHORUS is allowed to select flying enemies [ASSUMED]. Its multi-hit cadence remains unimplemented. Its raw +20 ASPD talent is currently applied to the CHORUS itself; the bond text says Leithania operators gain ASPD while a CHORUS is present, so that scope remains a separate open discrepancy.
+- **莱塔尼亚's enemy-shaped summons** (`content/bonds/lethania.js`, §37.140): NOTE and CHORUS are allied tokens with explicit adapters, since `normalizeToken` would give these enemy records generic token defaults. A killed enemy creates one summon at the center of its death tile: NOTE normally, or CHORUS in place of NOTE at the six-operator tier according to the bond probability. At that tier, a qualifying own operator's knock-out also triggers one summon, using the same NOTE-or-CHORUS probability. The version bond blackboard supplies the probability and summon caps. The summoned owner is the bond's player, independent of the death position. [ASSUMED] On a shared field, every installed player's bond observes every enemy knock-out; the local rules do not filter by killer or field owner. These marked tokens are continuous entities: they may overlap another unit or non-deployable road, never own an `_occ` deployment slot, and are scanned separately by the blocker using their actual coordinates. A NOTE born with attackable enemies on its birth tile enters a local mode: candidates must occupy that tile and be within the selector's 0.5 raw radius plus the target collider. A target blocked by another ally remains attackable and is never stolen. If an unblocked local target is in contact and NOTE has capacity, NOTE takes the nearest eligible one through the normal block-capacity check [ASSUMED nearest tie]; without capacity it still attacks. `acquireTargets` and the attack-commit snapshot use only current birth-tile candidates until that set empties, after which NOTE returns permanently to global selection. A NOTE with no local birth candidate starts globally; CHORUS always uses global selection. CHORUS uses a strict 2.4 raw radius plus the target collider, so its blocked-target exception does not extend that range. They use four-neighbour ground BFS through terrain only, with real movement speed; friends, other pursuers and downed bodies do not block the route. Both pause while unable to act, under `noMove`, during their attack clip, or while holding an enemy. The shortest route to a selectable target and its fixed direction tie order are [ASSUMED]. When no living deployed enemy remains, each summon captures its own current tile center at the first empty-field tick (or when the field transitions from enemies present to none) and returns there. A new enemy clears that per-unit idle target. Capture happens before movement-state gates, while movement itself still respects them; both summon types are created at the death tile center before any empty-field tick. A living but unselectable enemy is not an empty field. Spawns on a non-ground death tile remain at its center, but the helper does not infer how to walk off it. The ranged record lacks an anti-air selector field, so CHORUS is allowed to select flying enemies [ASSUMED]. Each living CHORUS grants every owned 莱塔尼亚 operator +20 ASPD across the field (stacking per CHORUS; §37.257), not to itself. After 3 attacks (`Sk1`, `spCost: 3`), CHORUS's next attack strikes twice (two 100% ATK arts hits sharing `attackId`), then resets; [ASSUMED] both hits resolve back-to-back on projectile impact and silence does not block the cadence (§37.350). Both NOTE and CHORUS hold 禁疗 (`abnormal: ['healFree']`, permanent `noHeal` + `healFree` flags per PRTS): healing abilities cannot select or directly heal them, while HP regeneration (`hpRegen`) still restores their HP.
 
 - **Prepared 外勤医疗 slot**: 预备干员-医疗 is visible on the field during preparation. At `battleStart`, the elite count
   chooses either that medic or its Touch replacement for the same slot. [ASSUMED] This replacement does not move the
@@ -444,6 +446,11 @@ until the cast clip ends too. `attackTurnSkill` returns the selected ability or 
 attack range, even at full HP. The official TAKE_DAMAGE row remains rawRule for provenance. The maintainer accepted
 the author video BV1UdAHzNEVj and their recall on 2026-10-24; other guardian skills keep their class rule.
 
+“暴躁铁皮” S1 大丑的愤怒 (规程, `ver-acrbot.js`) is the same exception for a 重装 skill (§37.393): DEFAULT, with an enemy in
+her attack range, not the data's TAKE_DAMAGE row (kept as rawRule). Sources: an official 规程 screenshot on PR #1007 (every
+enemy melee, the 大丑 nobody could reach had cast) and the owner's playtest of 2026-11-30 (in 联防 her full bar never
+dropped). Other 重装 skills keep the class rule, but the six of §21.29.
+
 ### Regulation MAP09 concealment tiles
 
 The existing four-tile L on each normal/joint half and both Boss groups uses `tile_duel_grassland`, not plain floor.
@@ -457,8 +464,75 @@ not a claim of native particles or map-model fidelity.
 ### Regulation Sarkaz death replacements
 
 Child soldiers / mechanics and both bombardiers now register their data-defined death summons; the bone defender
-leaves two stationary Blood Ambers using the existing torturer path. Chain casters and hatred collectors retain
-existing handlers. Delayed replacement callbacks explicitly hold battle completion until they fire; immediate
-punisher replacement has no artificial one-second delay. A leak does not count as a kill and silence does not
-suppress these death talents. Sources, exact ids and retained placement assumptions:
+leaves two stationary Blood Ambers using the existing torturer path (the 新生血裔 leaves one the same way). Chain
+casters and hatred collectors retain existing handlers. Delayed replacement callbacks explicitly hold battle completion
+until they fire; immediate punisher replacement has no artificial one-second delay. A leak does not count as a kill and
+silence does not suppress these death talents. Sources, exact ids and retained placement assumptions:
 [Regulation death-summon investigation](../research/sarkaz-death-spawns-20261113.md).
+
+### Regulation companion abilities
+
+The companions the round-83 audit left on their stats follow their PRTS pages and buff templates
+(`server/sim/content/enemies/regulation.js`, 规程 keys only): 速射轻弩手 / 劲弩手 直击 (an attack-class skill: three bolts
+0.1 s apart at the first ally in its row or column), 无畏掷弹兵 (once, its first damage while unsilenced and unblocked:
+four line bombs, then speed +0.7 and weight −2), 补给车 / 改装补给车 (per kind, one ATK +10 % stack and one 10 % 凋亡
+share per living unsilenced cart, at most 5, on every 重生造物 — 大君之触, 仁慈之触, 大君之赐, 慷慨之赐), 新生血裔 (attack
+scale 1 + 0.2 × the enemies its target blocks, 220 % lifesteal), the bombardiers' shell (it blows up 4 s after landing),
+骸骨卫士长 (its damager loses 40 ASPD for 5 s, not stacked or restarted), 狂暴凶豕兽 (weight 2, rush layers, crash and
+first-hit damage from its current move speed, precomputed), 神勇的帕拉杜利斯 (the initial mode's mark and charge; the 入戏
+branch needs a field state 规程 has not) and 诡核 / 异光体集养者 (one split below half HP). The kits mark their
+assumptions.
+
+### Regulation Nymph fear garrison
+
+The enemy-status garrison event reads `check_ab_flag`: 16 means freeze, 33 means fear. Regulation Nymph's
+`garrison_99_a/b` grants active Swift 4/8 layers on a new fear entry inside her attack range, capped at 20/40
+per battle. Refreshing an existing fear, freezing an enemy, or fearing an enemy outside her range grants nothing.
+
+### Bonds without layers
+
+`DataSource.rawBond(id)` resolves the active content set’s bond metadata. In 规程 (`config.version.family ===
+'regulation'`), `noStack` input layers are
+zeroed and inherited temporary balances are omitted. Permanent and temporary grants return 0 before hooks or
+receipts; effective layers stay 0. This applies to normal, boss, hidden and unite battles.
+
+Covenant versions retain hidden permanent and temporary balances, highest-layer targeting, totals and helper
+ranking as recorded by PRTS. The existing covenant 余 strategy still skips `noStack` targets.
+
+### Temporary bond layers
+
+Battle owns a temporary-layer ledger keyed by player and bond, separate from the permanent count in
+`getPlayer(pid).bonds[id].layers`. Permanent layers retain their 999 cap; temporary layers have a separate
+10000 cap per player/bond. Bond, garrison and equipment sources use the same ledger. Each equipment effect tracks
+its data-defined per-battle limit across repeated borrowing. Expiring a borrowed effect stops future grants while
+earned layers remain in the round pool until the next prep.
+
+`addTempLayers` and `removeTempLayers` return the actual positive amount added or removed. `tempLayers` reads one
+temporary count; `tempLayersSnapshot()` returns a detached copy of the whole ledger for hosts and Workers.
+`effectiveBondLayers` and the content helper `bondLayers` read permanent + temporary layers. A committed gain emits
+`tempLayerGain`; gains and removals emit `tempLayerChange`. Both permanent and temporary writes emit `bondLayersChanged` with `{ playerId, bondId, n }` after a nonzero committed change. Standing bond and garrison modifiers coalesce refreshes
+after these changes; periodic effects, equipment and devices read the effective count. Temporary changes neither
+consume permanent cap room nor invoke permanent `layerGain` modifiers.
+
+The ledger lasts from the end of prep until entry into the next prep. Normal, boss and hidden-core battles may gain
+temporary layers and report their remaining balance through `tempLayerGains`. Ending the player's own battle or
+entering SETTLE preserves that balance. Boss and hidden-core battles do not enter unite.
+
+Unite copies each helper's own-battle balance into `PlayerBattleInput.tempLayers` and restores it before content
+installation. This carried ledger is frozen: kills, garrisons, equipment and effect disposal cannot change it.
+Unite results do not report the inherited balance as a new gain.
+
+At the next `enterPrep`, `onPrepStart` converters consume a shared pool containing all temporary sources; any
+unconverted remainder is then discarded. Each new personal battle starts with an empty ledger. Only unite restores
+a carried ledger.
+
+### Salt cannon boarding and landing
+
+MAP10's fixed enemy-side cannon retains its stage stats and −1 taunt. It holds at most one selectable ground
+enemy of weight ≤3 within 1.1 tiles (Eat radius 1.0 plus enemy collision radius 0.1). A speed-5 point projectile
+hits the landing tile's 3×3 grid and releases the passenger within a ±0.2 square onto the device's original
+extraRoute; reboarding is blocked for 0.1 seconds. The first lethal hit leaves 1 HP. The next hit destroys an empty
+cannon without operator kill credit, or fires a final shot and waits for that final shot to land or be removed.
+Only final-projectile cancellation kills the passenger. [ASSUMED] An ordinary cancelled shot leaves the passenger
+inside Eat for the next shot. Excluding sleeping enemies from boarding and clearing displacement unbalance on
+release are also [ASSUMED]. See the [source notes](../research/cannon-projectile-20261120.md).

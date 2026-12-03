@@ -99,8 +99,10 @@
 //     exactly what the server accepts.
 //   * 干员皮肤 (docs/SKINS.md): room.skins { skins } — `{ [charId]: skinId }`, the appearance each operator wears — is
 //     a plain map of charIds to skinIds, at most SKIN_LIMITS.entries (256 [ASSUMED]); a bad shape is BAD_MSG and does
-//     not clear the stored choice. A charId the room's content does not have is dropped (shared/protocol.js
-//     checkSkinSelection). An unknown skinId can do nothing worse than fail to resolve in the client's spineEntry.
+//     not clear the stored choice. A charId neither the room's content nor the cross-period 名片干员 roster has is
+//     dropped (shared/protocol.js checkSkinSelection; the roster since DESIGN §37.325, so a seat card of another period
+//     wears its outfit — a match start keeps only the room's operators, seatSettings). An unknown skinId can do nothing
+//     worse than fail to resolve in the client's spineEntry.
 //     Stored on the session and the seat. Unlike
 //     the settings above there is NO phase gate: a match receives seats[].skins when it starts AND takes a later change
 //     at once (match.setSkins, any phase), because the choice is public — a teammate sees your model — and cosmetic.
@@ -111,16 +113,21 @@
 //     the room waits; during a match its m.public carries it, and the room.state at the match's end. [ASSUMED] The whole
 //     map rides in room.state, not one skinId per card: a seat without a pick shows an operator its clients choose by
 //     player id (ui/seatArt.js seatOperator), which the server does not compute.
-//   * 名片干员 (PR #643 split 6): room.card { charId } — the operator whose portrait fills the player's seat card in the
-//     waiting room, '' for none — is kept only when it is a visible charId of the room's chess.json (another id, a hidden
-//     preset, a stand-in body or a 自选-only operator: BAD_MSG, the stored one stays). Stored on the session (it follows the player into
-//     the next room) and the seat; the room's members see it as room.state seats[].card (human seats with a card only,
-//     so a room without one sends what it sent before). Checked again when the player takes a seat (humanSeat): a card
-//     the room's content does not have (a plugin operator picked in a room with gameplay plugins) is left off that seat
-//     — the session keeps it, and the player's page sends the card it can show for the room (ui/loadoutSync.js
-//     installCardSync). Cosmetic: no phase gate, never handed to a match. [ASSUMED] A card picked in this browser stands
-//     in for the event's account assistant (名片形象, display_meta_table avatarTypeData ASSISTANT); the client's default
-//     for a seat without one is ui/seatArt.js'.
+//   * 名片干员 (PR #643 split 6; other periods #877, DESIGN §37.325): room.card { charId } — the operator whose portrait
+//     fills the player's seat card in the waiting room, '' for none — is kept only when cardAllowed: an operator of the
+//     cross-period roster (data/card-roster.json, shared/cardRoster.js: every official period's visible, non-自选 chess
+//     operators and 自选编队 pool), or a card candidate of the room's own content (cardCharIds: its visible chess records
+//     and its 自选 pool — a plugin operator in a room with gameplay plugins). The roster is asked first, so a card of
+//     another period never loads a version's data. Another id (a hidden preset, a stand-in body, an unknown id: BAD_MSG)
+//     leaves the stored one. Stored on the session (it follows the player into the next room) and the seat; the room's
+//     members see it as room.state seats[].card (human seats with a card only, so a room without one sends what it sent
+//     before). Checked again when the player takes a seat (humanSeat), when the room switches version (applyVersion)
+//     and when its plugins change (setPlugins, DESIGN §37.326): an official operator's card stays, one the room's content
+//     no longer has (a plugin operator) is left off or taken off that seat — the session keeps it, and the player's page
+//     sends the card it can show for the room (ui/loadoutSync.js installCardSync). Without a roster in the server's data
+//     (a test data directory) only the room's content counts. Cosmetic: no phase gate, never handed to a match.
+//     [ASSUMED] A card picked in this browser stands in for the event's account assistant (名片形象, display_meta_table
+//     avatarTypeData ASSISTANT); the client's default for a seat without one is ui/seatArt.js'.
 //   * Content identity (DESIGN §32, the plugin system's first step): the lobby is given the server's vanilla content
 //     (server/plugins/identity.js; none in unit tests that build a Lobby without it). Every `welcome` carries
 //     `content: { vanilla: <cs> }` — and `plugins: <n>` when this server has n > 0 unofficial plugins (every class but a
@@ -178,7 +185,8 @@
 //     checked against the room's own data (and its 自选 list). When the worker stops (a crash, the watchdog), the match
 //     ends with summary.reason 'plugin-crash' | 'plugin-hang' | 'plugin-start' and the room is back in its lobby.
 //   * Spectator seats (community report #26, owner's decision 2026-10-04 — a remake feature, the official room has none):
-//     room.spectate { code } takes one of a co-op room's MAX_SPECTATORS (2) spectator seats, in its lobby or while its
+//     room.spectate { code } takes one of a co-op room's spectator seats (default MAX_SPECTATORS = 2; SP_MAX_SPECTATORS
+//     sets 1–8, option maxSpectators — 0 does not turn spectating off), in its lobby or while its
 //     match runs (▸ solo rooms: ROOM_FULL). A spectator is not a player: never in `seats`, never counted for the 1–4 players
 //     or the start gate, never host, never keeps a room alive (a room whose last human leaves closes with room.closed
 //     {empty} for its spectators). It receives room.state (`spectators: [{ playerId, name, connected }]`) and every match
@@ -226,8 +234,9 @@
 //     The switch (applyVersion): room.version, the difficulty lowered as at create, the content the version's base with
 //     the room's cosmetic plugins applied again (none when they do not resolve there), every member's page loading it
 //     again, the other humans un-readied, the WHOLE result replay dropped (its frames name the old version's chess ids),
-//     every human seat's loadout / 潜能 / 干员持有 / 自选 cleared (the pages send them again) and a seat card the version
-//     lacks dropped. ▸ A setting sent in such a room before its page reported the room's content ready is kept unverified
+//     every human seat's loadout / 潜能 / 干员持有 / 自选 cleared (the pages send them again) and a seat card neither the
+//     cross-period roster nor the version has dropped (header 名片干员). ▸ A setting sent in such a room before its page
+//     reported the room's content ready is kept unverified
 //     (the version's chess ids are reused with other operators: chess_char_1_02 is 角峰 in 第二期, 讯使 in 第一期) — a
 //     version room's match then drops that loadout's skill / module choices and that 干员持有 list whole, while 潜能 /
 //     练度 and 自选 (keyed by charId) are checked again against the version's data (seatSettings); a setting checked for
@@ -235,7 +244,7 @@
 
 import { aiTakeover, resetAiTakeover, reconcileAiTakeover, afterReconcile } from './aiTakeover.js';
 import { randomBytes, randomInt } from 'node:crypto';
-import { DIFFICULTIES, ERR, MAX_SEATS, MAX_SPECTATORS, ROOM_CODE_LEN, modeIdFor } from '../shared/constants.js';
+import { DIFFICULTIES, ERR, MAX_SEATS, MAX_SPECTATORS, ROOM_CODE_LEN, acceptedSpectatorSeats, modeIdFor } from '../shared/constants.js';
 import { checkLoadout, checkLoadoutOps, cultivationCharIds, checkNotOwned, checkDiyPicks, charPotentialChanges, checkSkinSelection, operatorCharIds } from '../shared/protocol.js';
 import { encode, isErrCode, sendRaw, sendSession } from './net.js';
 import { getData as defaultGetData, lookup } from './data.js';
@@ -248,6 +257,7 @@ import { isContentHash } from '../shared/plugins/identity.js';
 import { ruleOption } from '../shared/plugins/rules.js';
 import { msg, wireMessage } from '../shared/i18n.js';
 import { DEFAULT_VERSION } from '../shared/versions.js';
+import { CARD_ROSTER, cardEntries, parseCardRoster } from '../shared/cardRoster.js';
 import { parseTestModeEnv, testModeGate, unrecognizedTestMode } from './testMode.js';
 import { initializeLobbySocial, lobbySocialMethods, socialWelcomeInfo } from './social/lobbySocial.js';
 
@@ -330,23 +340,22 @@ function opsCharIds(data) {
   return ids;
 }
 
-/** The operator charIds a seat card may show (room.card's whitelist, the client's picker list): the visible, non-自选
- * chess records (no hidden preset) plus the 自选编队 pool (`backups.diy.ownedPool` — operators outside the chess pool with
- * no chess record of their own; a seat card shows their portrait like any other, the roster rules of the room unchanged). */
+/** The card candidates of one data set (shared/cardRoster.js cardEntries, per data object): the visible, non-自选 chess
+ * records (no hidden preset) plus the 自选编队 pool (`backups.diy.ownedPool` — operators outside the chess pool with no
+ * chess record of their own; a seat card shows their portrait like any other, the roster rules of the room unchanged).
+ * room.card's whitelist is these of the room's content and the cross-period roster (Lobby#cardAllowed, DESIGN §37.325). */
 const CARD_IDS = new WeakMap();
 function cardCharIds(data) {
   if (!data || typeof data !== 'object') return new Set();
   let ids = CARD_IDS.get(data);
   if (ids) return ids;
-  ids = new Set();
-  const chess = data.chess && typeof data.chess === 'object' ? data.chess : null;
-  if (chess) for (const c of Object.values(chess)) if (c && !c.isDiy && c.visible !== false && typeof c.charId === 'string') ids.add(c.charId);
-  const pool = data.backups && typeof data.backups === 'object' && data.backups.diy && typeof data.backups.diy === 'object'
-    ? data.backups.diy.ownedPool : null;
-  if (Array.isArray(pool)) for (const id of pool) if (typeof id === 'string' && id) ids.add(id);
+  ids = new Set(cardEntries(data.chess, data.backups).keys());
   CARD_IDS.set(data, ids);
   return ids;
 }
+
+/** The roster of a server without data/card-roster.json: nothing (read only, never added to). */
+const NO_CARD_IDS = new Set();
 
 /** Deep-frozen copy of checked 自选 picks (shared by the session, the seat and the match's PlayerState). */
 function freezeDiy(picks) {
@@ -424,8 +433,10 @@ export class Room {
     this.hostId = null;
     /** @type {(Seat | null)[]} */
     this.seats = new Array(MAX_SEATS).fill(null);
-    /** @type {{ playerId: string, name: string, connected: boolean, content?: 'ready' | 'failed' | null, contentGen?: number }[]} spectator seats, ≤ MAX_SPECTATORS (header) */
+    /** @type {{ playerId: string, name: string, connected: boolean, content?: 'ready' | 'failed' | null, contentGen?: number }[]} spectator seats, ≤ maxSpectators (header) */
     this.spectators = [];
+    /** How many spectator seats this room offers. Lobby.create stamps the server's cap; a bare Room keeps the default. */
+    this.maxSpectators = MAX_SPECTATORS;
     /** @type {any} running Match instance */
     this.match = null;
     /** @type {{ live: boolean, ended: boolean, disposed: boolean, match: any } | null} */
@@ -519,6 +530,8 @@ export class Room {
           ...(!s.isBot && s.skins && Object.keys(s.skins).length ? { skins: s.skins } : {}) }
         : null)),
       spectators: this.spectators.map((s) => ({ playerId: s.playerId, name: s.name, connected: s.connected, ...(this.needsContent ? { content: /** @type {any} */ (s).content || 'loading' } : {}) })),
+      // omitted at the default, so a default room's room.state stays identical (the client falls back to MAX_SPECTATORS)
+      ...(this.maxSpectators !== MAX_SPECTATORS ? { maxSpectators: this.maxSpectators } : {}),
       ...(this.content ? { content: this.content.trusted ? {...this.content, trusted:{...this.content.trusted, consent:Object.fromEntries(this.seats.filter(x => x && !x.isBot).map(x => [x.seat,x.consentCs === this.content.cs]))}} : this.content } : {}),
       // another official version than 第二期下半, and its open vote (header "Official versions"): omitted otherwise, so a
       // default room's room.state stays identical
@@ -596,6 +609,10 @@ export class Lobby {
       delete options.testHost;
     }
     this.opts = { ...LOBBY_DEFAULTS, ...options };
+    // An unusable spectator cap (0, junk, above 8) is dropped, so rooms keep MAX_SPECTATORS (config.js already warned).
+    if (Object.hasOwn(this.opts, 'maxSpectators') && acceptedSpectatorSeats(this.opts.maxSpectators) == null) {
+      delete this.opts.maxSpectators;
+    }
     // A fixed alliance key (--room-code / roomCode): every room this process creates uses it. server/index.js parses
     // the argument once at startup; a test passes it directly. Nothing is read from the environment or persisted.
     if (this.opts.roomCode) {
@@ -933,6 +950,7 @@ export class Lobby {
       case 'room.card': return this.card(session, msg);
       case 'room.removeSpectator': return this.removeSpectator(session, msg);
       case 'room.setPlugins': return this.setPlugins(session, msg);
+      case 'plugins.preview': return this.previewPlugins(session, msg);
       case 'room.setMode': return this.setMode(session, msg);
       case 'room.contentReady': return this.contentReady(session, msg, ctx);
       case 'room.consent': return this.consent(session,msg);
@@ -1058,7 +1076,7 @@ export class Lobby {
   // room.* handlers
   // ---------------------------------------------------------------------------------------------------
 
-  create(session, { mode, difficulty: asked, test, version: askedVersion, soloUnlimited, modeId: askedMode, public: askPublic } = {}) {
+  create(session, { mode, difficulty: asked, test, version: askedVersion, soloUnlimited, modeId: askedMode, public: askPublic, plugins } = {}) {
     if (mode === 'coop' && !this.canUseMultiplayer(session)) return fail(ERR.LOGIN_REQUIRED);
     // A test room exists only when the process switch allowed it. The check runs before the room is built.
     if (test === true && this.testEnabled !== true) return fail(ERR.TEST_DISABLED);
@@ -1099,24 +1117,14 @@ export class Lobby {
     const code = this.genCode(fixedIsMine ? cur : null);
     if (!code) return fixed ? fail(ERR.ROOM_CODE_TAKEN, 'the fixed alliance key is in use')
       : fail(ERR.INTERNAL, 'no room code available');
-    // the server owner's default plugins (plugins/config.json `default`; header "Gameplay plugins"): none — the original
-    // game. Keep the defaults that support the room's official version; fixed rooms must support the entire list. Resolved
-    // before the creator leaves the old room (a refusal keeps them there), so a set that room alone holds counts as freed
-    // (limits.maxSets), as when the room went first before M1
-    let initial = this.baseContent(version);
-    const selected = this.plugins?.defaultsFor?.(version);
-    const defaults = selected?.ids || this.plugins?.defaults?.() || [];
-    if (selected?.skipped.length) this.warnOnce(`[lobby] default plugins (${selected.skipped.join(', ')}) do not support ${version}: skipped`);
-    if (defaults.length) {
-      const r = this.resolveContent(null, defaults, {}, version, leaving ? cur.content : null);
-      if ('error' in r) {
-        const fixed = (() => { try { return this.plugins?.fixed?.() || null; } catch { return null; } })();
-        if (fixed && fixed.length && r.error === ERR.VERSION_UNSUPPORTED) return r;
-        this.warnOnce(`[lobby] the default plugins (${defaults.join(', ')}) cannot be applied${version !== DEFAULT_VERSION ? ` to ${version}` : ''}: ${r.error}${r.detail ? ` (${r.detail})` : ''}`);
-      } else initial = r.content;
-    }
+    // Resolved before the creator leaves the old room (a refusal keeps them there), so a set that room alone holds counts
+    // as freed (limits.maxSets), as when the room went first before M1.
+    const resolved = this.resolveInitialContent(plugins, version, leaving ? cur.content : null);
+    if ('error' in resolved) return resolved;
+    const initial = resolved.content;
     if (cur) this.removeMember(cur, session.playerId);
     const room = new Room(code, mode, difficulty, this.now(), version);
+    room.maxSpectators = this.opts.maxSpectators ?? MAX_SPECTATORS;
     // a laddered version (规程's solo): the asked official mode, else the first of the difficulty (标准 → 规程等级1); the
     // room's difficulty follows the mode (极速模拟's FAST counts as 标准)
     if (this.laddered(version, mode)) {
@@ -1140,6 +1148,9 @@ export class Lobby {
     session.pendingResult = null;
     this.bumpDirectory(room);
     this.log.info(`[lobby] ${code} created (${mode}/${difficulty}${version !== DEFAULT_VERSION ? `, ${version}` : ''}${room.test ? ', test' : ''}) by ${session.name}`);
+    if (plugins !== undefined && initial?.plugins?.length) {
+      this.log.info(`[lobby] ${code} plugins: ${initial.plugins.map((p) => `${p.id}@${p.version}`).join(', ')}${room.modded ? ` (content ${initial.cs.slice(0, 8)})` : ''}`);
+    }
     this.broadcastState(room);
     return OK;
   }
@@ -1198,7 +1209,7 @@ export class Lobby {
   }
 
   /**
-   * room.spectate: one of a co-op room's MAX_SPECTATORS spectator seats, in its lobby or during its match (header). In a
+   * room.spectate: one of a co-op room's spectator seats (room.maxSpectators: SP_MAX_SPECTATORS, default MAX_SPECTATORS), in its lobby or during its match (header). In a
    * running match the match registers the spectator and resends what it may see (Match.addSpectator).
    */
   spectate(session, { code, testAck, source, roomInstanceId }) {
@@ -1217,7 +1228,7 @@ export class Lobby {
     }
     if (cur && cur.match) return fail(ERR.ROOM_STARTED, 'leave your running match first');
     if (room.mode === 'solo') return fail(ERR.ROOM_FULL, 'solo room');
-    if (room.spectators.length >= MAX_SPECTATORS) return fail(ERR.ROOM_FULL, 'no free spectator seat');
+    if (room.spectators.length >= (room.maxSpectators ?? MAX_SPECTATORS)) return fail(ERR.ROOM_FULL, 'no free spectator seat');
     if (cur) this.removeMember(cur, session.playerId);
     room.spectators.push({ playerId: session.playerId, name: session.name, connected: session.connected });
     session.roomCode = room.code;
@@ -1233,7 +1244,7 @@ export class Lobby {
   becomeSpectator(room, session) {
     if (room.match) return fail(ERR.ROOM_STARTED);
     if (room.mode === 'solo') return fail(ERR.ROOM_FULL, 'solo room');
-    if (room.spectators.length >= MAX_SPECTATORS) return fail(ERR.ROOM_FULL, 'no free spectator seat');
+    if (room.spectators.length >= (room.maxSpectators ?? MAX_SPECTATORS)) return fail(ERR.ROOM_FULL, 'no free spectator seat');
     const seat = room.seatOf(session.playerId);
     if (!seat || seat.left || seat.isBot) return fail(ERR.NOT_IN_ROOM);
     // A disconnected seat is not a successor: the room would have nobody online who can start or vote.
@@ -1365,6 +1376,64 @@ export class Lobby {
     return OK;
   }
 
+  /** Extract deduplicated plugin ids and per-plugin scalar settings from a C2S selection array. */
+  parsePluginSelection(plugins) {
+    const ids = [...new Set(plugins.map((p) => p.id))];
+    /** @type {Record<string, Record<string, unknown>>} */
+    const settings = {};
+    for (const p of plugins) if (p.settings) settings[p.id] = p.settings;
+    return { ids, settings };
+  }
+
+  /** Summary of plugins/config.json policy for lobby preview clients. */
+  pluginPolicySummary() {
+    try {
+      const p = this.plugins?.policy?.();
+      if (p) return p;
+    } catch { /* fallback below */ }
+    return { rooms: this.plugins ? 'host' : 'off', default: [] };
+  }
+
+  /**
+   * Resolve initial room/preview content for `version`: explicit client `plugins` selection or server policy defaults.
+   * @param {Array<{ id: string, settings?: Record<string, unknown> }> | undefined} plugins
+   * @param {string} version
+   * @param {Room['content'] | null} [replacing]
+   * @param {{ warn?: boolean }} [opts]
+   */
+  resolveInitialContent(plugins, version, replacing = null, { warn = true } = {}) {
+    if (plugins !== undefined) {
+      const { ids, settings } = this.parsePluginSelection(plugins);
+      return this.resolveContent(null, ids, settings, version, replacing);
+    }
+    let initial = this.baseContent(version);
+    const selected = this.plugins?.defaultsFor?.(version);
+    const defaults = selected?.ids || this.plugins?.defaults?.() || [];
+    if (warn && selected?.skipped.length) this.warnOnce(`[lobby] default plugins (${selected.skipped.join(', ')}) do not support ${version}: skipped`);
+    if (defaults.length) {
+      const r = this.resolveContent(null, defaults, {}, version, replacing);
+      if ('error' in r) {
+        const fixed = (() => { try { return this.plugins?.fixed?.() || null; } catch { return null; } })();
+        if (fixed && fixed.length && r.error === ERR.VERSION_UNSUPPORTED) return r;
+        if (warn) this.warnOnce(`[lobby] the default plugins (${defaults.join(', ')}) cannot be applied${version !== DEFAULT_VERSION ? ` to ${version}` : ''}: ${r.error}${r.detail ? ` (${r.detail})` : ''}`);
+      } else initial = r.content;
+    }
+    return { content: initial };
+  }
+
+  /**
+   * plugins.preview: resolve (without holding) a plugin set for the client lobby so DIY pickers and cosmetics match
+   * what the player's next created room will play.
+   */
+  previewPlugins(session, { version: askedVersion, plugins } = {}) {
+    const version = askedVersion ?? this.defaultVersion();
+    if (!this.versionEnabled(version)) return fail(ERR.VERSION_UNKNOWN);
+    if (!this.versionAvailable(version)) return fail(ERR.VERSION_UNSUPPORTED, 'the data of this version is not available');
+    const r = this.resolveInitialContent(plugins, version, null, { warn: false });
+    if ('error' in r) return r;
+    return { ok: true, reply: { content: r.content, policy: this.pluginPolicySummary() } };
+  }
+
   /**
    * room.setPlugins (header "The room's plugins", "Gameplay plugins"): host-only, before the match; the set of the plugins
    * asked for becomes the room's content and the other humans are un-readied — nothing changes (and nobody is un-readied)
@@ -1377,10 +1446,7 @@ export class Lobby {
     if (room.hostId !== session.playerId) return fail(ERR.NOT_HOST);
     if (room.match) return fail(ERR.ROOM_STARTED);
     if (room.versionVote) return fail(ERR.VERSION_VOTE);
-    const ids = [...new Set(plugins.map((p) => p.id))];
-    /** @type {Record<string, Record<string, unknown>>} */
-    const settings = {};
-    for (const p of plugins) if (p.settings) settings[p.id] = p.settings;
+    const { ids, settings } = this.parsePluginSelection(plugins);
     const r = this.resolveContent(room, ids, settings);
     if ('error' in r) return r;
     let content = r.content;
@@ -1400,6 +1466,9 @@ export class Lobby {
       for (const s of room.seats) if (s && !s.isBot && s.playerId !== room.hostId) s.ready = false;
       // another content set: every page loads and checks it again (room.contentReady)
       if ((before?.cs ?? null) !== (content?.cs ?? null)) for (const s of [...room.seats, ...room.spectators]) if (s && !s.isBot)  { s.content = null; s.consentCs = null; }
+      // 名片干员 (header, DESIGN §37.326): a card the room's new content lacks (a plugin operator of the set it left) is
+      // taken off the seat; the session keeps it, as humanSeat leaves it off a room without that operator
+      for (const s of room.seats) if (s && !s.isBot && s.card && !this.cardAllowed(room, s.card)) s.card = null;
       this.log.info(`[lobby] ${room.code} plugins: ${content?.plugins?.length ? content.plugins.map((p) => `${p.id}@${p.version}`).join(', ') : 'none'}${room.modded ? ` (content ${content.cs.slice(0, 8)})` : ''}`);
     }
     this.bumpDirectory(room);
@@ -1759,8 +1828,8 @@ export class Lobby {
   /**
    * Switch the room to `version` (header "Official versions"): its difficulty, its content (the version's base with the
    * room's plugins composed again — a gameplay failure preserves the original room), every member's page loading it, the other humans
-   * un-readied, the whole result replay and every human seat's stored settings dropped, a seat card the version lacks
-   * dropped. Broadcast.
+   * un-readied, the whole result replay and every human seat's stored settings dropped, a seat card neither the
+   * cross-period roster nor the new content has dropped (cardAllowed: an official operator's card stays). Broadcast.
    * @param {Room} room @param {string} version @param {'vote' | 'alone'} how
    */
   applyVersion(room, version, how) {
@@ -1789,8 +1858,6 @@ export class Lobby {
     room.pluginsChanged = null;
     room.pluginNoticeKeys = {};
     room.replay = null;
-    const data = this.dataFor(room);
-    const operators = cardCharIds(data);
     for (const s of [...room.seats, ...room.spectators]) {
       if (!s || /** @type {any} */ (s).isBot) continue;
       const seat = /** @type {Seat} */ (s);
@@ -1802,7 +1869,7 @@ export class Lobby {
       if (s.playerId !== room.hostId) s.ready = false;
       s.loadout = null; s.ops = null; s.notOwned = null; s.diy = null;
       s.loadoutCs = null; s.notOwnedCs = null; s.diyCs = null;
-      if (s.card && !operators.has(s.card)) s.card = null;
+      if (s.card && !this.cardAllowed(room, s.card)) s.card = null;
     }
     this.log.info(`[lobby] ${room.code} version → ${version} (${how})`);
     this.bumpDirectory(room);
@@ -1997,8 +2064,12 @@ export class Lobby {
    */
   skins(session, { skins }) {
     const room = this.roomOf(session);
-    const ids = operatorCharIds(this.dataFor(room));
-    const kept = freezeSkins(skins, (id) => ids.has(id));
+    // the operators of the room's content, and every 名片干员 of the cross-period roster (DESIGN §37.325: a seat card of
+    // another period wears its outfit; a match start still keeps only the room's, seatSettings) — the room's data is read
+    // only for an id the roster lacks
+    const official = this.officialCardIds();
+    let ids = null;
+    const kept = freezeSkins(skins, (id) => official.has(id) || (ids ??= operatorCharIds(this.dataFor(room))).has(id));
     if (!kept) return fail(ERR.BAD_MSG, 'bad skin selection');
     session.skins = kept;
     if (!room) return OK;
@@ -2015,13 +2086,14 @@ export class Lobby {
   }
 
   /**
-   * 名片干员 (room.card): the operator whose portrait fills the player's seat card — a visible charId of the room's
-   * chess.json (the server's outside a room), '' for none. Kept on the session and the seat; a change is broadcast to the room.
-   * Cosmetic: accepted in any phase, never touches a match.
+   * 名片干员 (room.card): the operator whose portrait fills the player's seat card — cardAllowed (an operator of the
+   * cross-period roster, or a card candidate of the room's content; outside a room, of the server's default version's),
+   * '' for none. Kept on the session and the seat; a change is broadcast to the room. Cosmetic: accepted in any phase,
+   * never touches a match.
    */
   card(session, { charId }) {
     const room = this.roomOf(session);
-    if (charId && !cardCharIds(this.dataFor(room)).has(charId)) return fail(ERR.BAD_MSG, 'unknown operator');
+    if (charId && !this.cardAllowed(room, charId)) return fail(ERR.BAD_MSG, 'unknown operator');
     session.card = charId || null;
     const seat = room ? room.seatOf(session.playerId) : null;
     if (seat && seat.card !== session.card) {
@@ -2029,6 +2101,25 @@ export class Lobby {
       this.broadcastState(room);
     }
     return OK;
+  }
+
+  /**
+   * The cross-period 名片干员 roster's charIds (DESIGN §37.325): data/card-roster.json of the server's data
+   * (shared/cardRoster.js parseCardRoster, parsed once per data object) — an empty set when the data has none.
+   * @returns {Set<string>}
+   */
+  officialCardIds() {
+    return parseCardRoster(this.safeData()[CARD_ROSTER])?.ids ?? NO_CARD_IDS;
+  }
+
+  /**
+   * May a seat card show `charId` in `room` (header 名片干员)? An operator of the cross-period roster — asked first, so
+   * an official operator never loads a version's data — or a card candidate of the room's content (outside a room, of
+   * the server's default version).
+   * @param {Room | null} room @param {string} charId
+   */
+  cardAllowed(room, charId) {
+    return this.officialCardIds().has(charId) || cardCharIds(this.dataFor(room)).has(charId);
   }
 
   /**
@@ -2190,6 +2281,10 @@ export class Lobby {
     // Omitted when the switch is off, so a welcome from a normal server stays identical.
     if (this.testEnabled === true) info.testMode = true;
     Object.assign(info, socialWelcomeInfo(this));
+    // Omitted at the default (2), so a welcome from a normal server stays identical; the client falls back to
+    // MAX_SPECTATORS. A welcomeInfo() call with no lobby options (a catalogue probe) has none.
+    const seats = this.opts?.maxSpectators;
+    if (seats != null && seats !== MAX_SPECTATORS) info.maxSpectators = seats;
     return info;
   }
 
@@ -2573,13 +2668,13 @@ export class Lobby {
   }
 
   /**
-   * A human seat for `session` in `room`. The card is checked against the room's operators (header 名片干员): one the
-   * room's content lacks is left off the seat, never cleared from the session.
+   * A human seat for `session` in `room`. The card is checked with cardAllowed (header 名片干员): one neither the
+   * cross-period roster nor the room's content has is left off the seat, never cleared from the session.
    * @param {number} idx @param {any} session @param {Room} room
    * @returns {Seat}
    */
   humanSeat(idx, session, room) {
-    const card = session.card && cardCharIds(this.dataFor(room)).has(session.card) ? session.card : null;
+    const card = session.card && this.cardAllowed(room, session.card) ? session.card : null;
     return {
       seat: idx, playerId: session.playerId, name: session.name, isBot: false, ready: false, connected: session.connected, left: false,
       avatarUrl: session.avatarUrl || null,

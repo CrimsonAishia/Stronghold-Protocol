@@ -28,16 +28,21 @@ export function lethaniaSummon(id, raw) {
     // Enemy data does not provide this selector field; the ranged record has no stated anti-air restriction.
     canHitFly: ranged,
     rangeGrid: [[0, 0]],
+    // PRTS “一个小节” / “一个乐部”: both 莱塔尼亚 summons hold 禁疗 (HEAL_FREE) — cannot be targeted by
+    // healing abilities and direct healing received becomes 0, while HP regeneration (生命回复速度) still works.
+    abnormal: ['healFree'],
   };
+  const sk1 = Array.isArray(raw?.skills) ? raw.skills.find((s) => s && s.prefabKey === 'Sk1') : null;
+  const doubleAfter = Math.max(0, Math.floor(Number(sk1?.spCost) || 0));
   return {
     def,
     anySource: true,
     stats: { moveSpeed, rangeRadius: radius, blockCnt },
-    kit: summonKit({ ranged, radius }),
+    kit: summonKit({ ranged, radius, doubleAfter }),
   };
 }
 
-function summonKit({ ranged, radius }) {
+function summonKit({ ranged, radius, doubleAfter = 0 }) {
   return {
     trait: {
       attack: ranged ? 'ranged' : 'melee',
@@ -46,11 +51,37 @@ function summonKit({ ranged, radius }) {
       canHitFly: ranged,
       attackRangeRadius: radius,
       ...(ranged ? { strictAttackRange: true } : {}),
+      ...(doubleAfter > 0 ? {
+        hitsFn: (_b, unit, info) => (info && info.attackId != null && unit.mem.chorusDoubleIds?.has(info.attackId) ? 2 : 1),
+      } : {}),
     },
     install(battle, unit) {
       unit.mem.lethaniaPursuit = true;
       battle._lethaniaPursuers = true; // blocking.js scans pursuers only in battles that have had one
       unit.motion = 'GROUND';
+      // Upgrade players.js's `trait:abnormal` (which sets noHeal for abnormal: ['healFree']) to also carry
+      // healFree so non-regen self heals are blocked as well, while HP regeneration (regen: true) still applies.
+      battle.addBuff(unit, { key: 'trait:abnormal', flags: { noHeal: true, healFree: true }, persist: true, allowDead: true, refresh: 'replace' });
+      if (doubleAfter > 0) {
+        // PRTS / enemy_9026_acltm Sk1 (sp.type INCREASE_WHEN_ATTACK, spCost 3): after 3 attacks, the next attack
+        // strikes twice (two 100% ATK arts hits sharing attackId), then resets. [ASSUMED] both hits resolve
+        // back-to-back on projectile impact like other hitsFn units, and silence does not block the cadence
+        // (the handbook ability's textFormat is NORMAL, not SILENCE: enemy_handbook_table enemy_9026_acltm
+        // abilityList[1]). Storing attackIds in a Set prevents overlapping flights
+        // at high ASPD from overwriting a pending double-hit id.
+        unit.mem.chorusAtkSp = 0;
+        unit.mem.chorusDoubleIds = new Set();
+        battle.on('beforeAttack', (c) => {
+          if (c.attacker !== unit || !unit.alive) return;
+          if (!Array.isArray(c.targets) || !c.targets.some((t) => t && t.alive)) return;
+          if (unit.mem.chorusAtkSp >= doubleAfter) {
+            unit.mem.chorusDoubleIds.add((battle._attackSeq || 0) + 1);
+            unit.mem.chorusAtkSp = 0;
+          } else {
+            unit.mem.chorusAtkSp++;
+          }
+        }, { owner: unit, priority: -1000 });
+      }
       battle.on('tick', ({ dt }) => moveTowardTarget(battle, unit, dt), { owner: unit });
     },
   };
@@ -275,6 +306,11 @@ function walkPath(battle, unit, route, dt) {
     }
   }
   unit.moving = moved;
+}
+
+/** Four-way ground pursuit. Leithania summons and the 谢拉格 giant both call this. */
+export function pursueGroundEnemy(battle, unit, dt) {
+  moveTowardTarget(battle, unit, dt);
 }
 
 function moveTowardTarget(battle, unit, dt) {

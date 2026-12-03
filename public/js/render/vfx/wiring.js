@@ -17,9 +17,11 @@
 // pickGroup), an UberAnimation emitter's replace groups with their animation, an InCertainMode emitter's rows in its mode
 // only (_rowOk). The skill, talent and charge effects (render/vfx/skills.js plans) are played by `this.skills`
 // (render/vfx/skillfx.js SkillFx): the skill's start / loop / end / ready / range, its attacks' rows, hit groups and
-// projectile, its trigger, the 秘术师 charge, an enemy's skill window and the kit 'fx' tuples it stands for. What
-// index.json cannot drive (an unknown unit, an enemy skill no signal opens) stays procedural: each entry point returns
-// whether it drew the official effect.
+// projectile, its trigger, the 秘术师 charge, an enemy's skill window and the kit 'fx' tuples it stands for. An 'atk' of
+// kind 'mortar' (帝国炮火先兆者's shell, which lands with the kit's 'bombard' 3 s later) plays its casts only: the kit's
+// 'bombardShell' / 'bombard' place its projectile's target, flying and reached effects at the sim's times (skills.js
+// ENEMY_FX_BINDINGS, #143). What index.json cannot drive (an unknown unit, an enemy skill no signal opens) stays
+// procedural: each entry point returns whether it drew the official effect.
 //
 //   const w = new FxWiring(ofx, { unitKey: (info) => string|string[]|null, record: (info) => data record,
 //                                 view: (id) => view, speed: (kind) => tiles per game s })
@@ -39,12 +41,16 @@
 // 领主's ranged-kind 'atk' on the enemy it blocks is its Combat blow (`_combatKind`); a sim-melee attack whose official
 // ability shoots flies its projectile for show (蒂比: `attack`); a chain's line stays CHAIN_LINE_S (`chain`).
 
+import { CannonFx, CANNON_UNIT } from './cannonfx.js';
 import { spawnPoint, mountPoint, unitPoint, spawnKind, mountKind, spawnRotation, mountRotation, graphicRotation } from './mounts.js';
 import { projectileParts, paracurve, arcHeight, wobble } from './flight.js';
 import { GROUND_SPAWNS } from './effect.js';
 import { SkillFx, fitsAttack, pickGroup, formMode } from './skillfx.js';
 import { TalentFx } from './talentfx.js';
 import { FunnelFx } from './funnelfx.js';
+import { OrbitFx } from './orbitfx.js';
+import { BounceFx } from './bouncefx.js';
+import { RadianFx } from './radianfx.js';
 import { YuWall, YU_WALL_SOURCE } from './yuwall.js';
 import { formModes } from './talents.js';
 import { shotOf } from './skills.js';
@@ -95,6 +101,12 @@ const RANDOM = /Random/;
 const FUNNEL = /Funnel/;
 /** A selectable group's sub-ability for a unit that blocks (its node 'Blocked…': BlockedMeleeAttack, BlockedRangedAttack). */
 const BLOCKED_NODE = /(?:^|\/)Blocked[A-Z]\w*$/;
+/**
+ * Sub-abilities (by projectile) whose trigger needs a state this mode never grants: 自制投石机's 入戏 shot (Attack/Special,
+ * ParacurveMovementWithRandomLocation; sim content/enemies/special.js catapultInPlay — no table grants 入戏). A trigger
+ * group passes over them, so the catapult's attack is its Normal ability (projectile_enemy_mnctpt, lockon_1).
+ */
+const NEVER_TRIGGERED = new Set(['projectile_enemy_mnctpt_offset']);
 /**
  * A mode name's facing variant (index.json modes: 'S2[Down]', 'S3[D]', 'S2+[DOWN]', 灰毫's 'S2(U)' / 'S2(D)' /
  * 'S2(LR)', 号角's 'S3(D)'): [1] the base name, [2] / [3] the facing.
@@ -171,7 +183,9 @@ export function pickAttacks(a, kind, seed = 0, depth = 0, nth = 0, mem = null) {
     return [a, ...(main ? [main, ...subs.filter((x) => x !== main)] : subs).flatMap(next)];
   }
   const burst = Number.isInteger(sel?.burst) ? subs[sel.burst] : null;
-  const cand = burst && subs.length > 1 ? subs.filter((x) => x !== burst) : subs;
+  const live = subs.filter((x) => !NEVER_TRIGGERED.has(lc(x.projectileKey)));
+  const armed = live.length ? live : subs;
+  const cand = burst && armed.length > 1 ? armed.filter((x) => x !== burst) : armed;
   const fit = cand.filter((x) => abilityFits(x, kind));
   const held = fit.filter((x) => BLOCKED_NODE.test(x.node || ''));
   const free = fit.filter((x) => !BLOCKED_NODE.test(x.node || ''));
@@ -187,6 +201,46 @@ export function pickAttacks(a, kind, seed = 0, depth = 0, nth = 0, mem = null) {
     }
   } else if (method === 'loop' || method === 'sequential') i = nth % pool.length;
   return [a, ...next(pool[i])];
+}
+
+/**
+ * Whether a mode's attack or combat draws anything `_attackSet` would select: a projectile, or a
+ * cast / hit / castTarget / inputTarget row with an effect or a facing slot. Walks a group's
+ * children the same way `pickAttacks` does (a parallel group, 镭射塔 S3). Does not apply `_rowOk`
+ * (that needs a live view). Attach rows are not counted: the skill plan reads those itself.
+ * @param {any} mode an index mode
+ */
+export function modeAttackDraws(mode) {
+  if (!mode || typeof mode !== 'object') return false;
+  const kinds = [
+    { heal: false, ranged: false, blocked: false },
+    { heal: false, ranged: true, blocked: false },
+    { heal: true, ranged: false, blocked: false },
+    { heal: false, ranged: true, blocked: true },
+    { heal: false, ranged: false, blocked: true },
+  ];
+  const seen = new Set();
+  const rowDraws = (row) => {
+    if (!row || typeof row !== 'object') return false;
+    if ((row.effects || []).some((k) => typeof k === 'string' && k)) return true;
+    if ((row.slots || []).some((k) => typeof k === 'string' && k)) return true;
+    return false;
+  };
+  for (const key of ['attack', 'combat']) {
+    const root = mode[key];
+    if (!root) continue;
+    for (const kind of kinds) {
+      for (const a of pickAttacks(root, kind)) {
+        if (!a || seen.has(a)) continue;
+        seen.add(a);
+        if (typeof a.projectileKey === 'string' && a.projectileKey) return true;
+        for (const field of ['cast', 'hit', 'castTarget', 'inputTarget']) {
+          if ((a[field] || []).some(rowDraws)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -238,6 +292,7 @@ export class FxWiring {
     this.pendingHit = new Map();  // target id → battle time until which an official hit still to come covers its damage
     this.healed = new Map();      // target id → battle time of an official heal projectile hit
     this.inAir = new Map();       // target id → official hits on their way [{ from, until, frame, t }] (_expect)
+    this.blasts = new Map();      // target id → the frame of an official enemy shell's landing around it (_blasted)
     this.chains = new Map();      // target id → the chain an official shot opened on it { proj, rows, src, line, at, until }
     this.keyCache = new Map();    // unit id → index unit key | null
     this.attackN = new Map();     // unit id → attacks so far (onlyOnce / hookEffectAfterFirstAttack rows)
@@ -245,6 +300,10 @@ export class FxWiring {
     this.skills = new SkillFx(this);
     this.talents = new TalentFx(this);
     this.funnels = new FunnelFx(this);
+    this.cannons = new CannonFx(this);
+    this.orbits = new OrbitFx(this);     // 魔王's RotateAround 微尘 (render/vfx/orbitfx.js)
+    this.bounces = new BounceFx(this);   // 真言 S3's BouncedAdvancedMovement (render/vfx/bouncefx.js)
+    this.radian = new RadianFx(this);    // 赛柯's strike / volley (render/vfx/radianfx.js)
   }
 
   get index() { return this.idx; }
@@ -313,10 +372,12 @@ export class FxWiring {
 
   /**
    * Where a view stands, as mounts.js reads it: board feet + facing, the view itself (its model's bones: the
-   * BoneFollower points) and the camera's tilt (the plane the drawn model faces).
+   * BoneFollower points) and the camera's tilt (the plane the drawn model faces). The facing is the one an operator's
+   * attack turn that runs now ends on (UnitView.settledFacing, DESIGN §37.329): the cast effects of a wind-up and the
+   * shot of a late strike spawn in the frame the turn starts.
    */
   pose(v) {
-    return { x: v.x, y: v.y, z: (v.z || 0) + (v.hover || 0), left: (v.visFacing ?? v.facing ?? 1) < 0, back: typeof v._wantsBack === 'function' ? !!v._wantsBack() && !!v.entryBack : false, view: v, tilt: this._camTilt() };
+    return { x: v.x, y: v.y, z: (v.z || 0) + (v.hover || 0), left: (v.settledFacing ?? v.visFacing ?? v.facing ?? 1) < 0, back: typeof v._wantsBack === 'function' ? !!v._wantsBack() && !!v.entryBack : false, view: v, tilt: this._camTilt() };
   }
 
   /** The battle camera's tilt (degrees from straight down), or undefined (mounts.js SKELETON_TILT). */
@@ -327,6 +388,7 @@ export class FxWiring {
 
   /** The battle's units' effect keys (for preloading; `generic` false: the units' own only). */
   keysFor(views, generic = true) {
+    views = Array.isArray(views) ? views : [...views];
     const keys = new Set();
     const g = generic ? this.idx?.generic : null;
     if (g) {
@@ -368,6 +430,7 @@ export class FxWiring {
     for (const k of this.skills.keys(views)) keys.add(k);
     for (const k of this.talents.keys(views)) keys.add(k);
     for (const k of this.funnels.keys(views)) keys.add(k);   // the 驭械术士's floating units (render/vfx/funnelfx.js)
+    for (const k of this.cannons.keys(views)) keys.add(k);
     return [...keys].map(lc).filter((k) => k && this.ofx.lib.has(k));
   }
 
@@ -412,6 +475,23 @@ export class FxWiring {
     const fm = formMode(u, this.formOf(v), this.formMap(this.unitKeyOf(v)));
     if (fm) { const m = modes.find((x) => x.name === fm); if (m && (m.attack || m.combat)) return m; }
     return modeVariant(modes, 'Default', this._facing(v)) || modes.find((x) => x.name === 'Default') || modes[0];
+  }
+
+  /**
+   * The ability of a unit's attack mode now (mode(): its skill's mode, the facing variant) whose node ends in `/node`, or
+   * null — a to-tile sub-ability the kit fires itself (SkillFx._launch: 涤火杰西卡 S3's ExtraBomb).
+   */
+  modeAbility(v, node) {
+    const u = typeof node === 'string' && node ? this.unitOf(v) : null;
+    const m = u ? this.mode(u, v, true) : null;
+    const end = '/' + node;
+    const walk = (a, depth) => {
+      if (!a || depth > 4) return null;
+      if (typeof a.node === 'string' && a.node.endsWith(end)) return a;
+      for (const s of Array.isArray(a.abilities) ? a.abilities : []) { const hit = walk(s, depth + 1); if (hit) return hit; }
+      return null;
+    };
+    return m ? walk(m.attack, 0) : null;
   }
 
   /** The facing a mode variant is chosen by: an operator's deploy direction, else left / right by its facing. */
@@ -775,7 +855,7 @@ export class FxWiring {
           // a MultiHit emitter's own rows without a group give way to its groups unless it keeps them (none in this client)
         } else set.hit.push(r);
       }
-      if (!set.projectileKey && lc(x.projectileKey)) { set.projectileKey = lc(x.projectileKey); set.shot = shotOf(x, this.idx.projectiles); set.shotClass = x.class || null; }
+      if (!set.projectileKey && lc(x.projectileKey)) { set.projectileKey = lc(x.projectileKey); set.shot = this._bbShot(src, a, shotOf(x, this.idx.projectiles)); set.shotClass = x.class || null; }
     }
     return set;
   }
@@ -833,8 +913,9 @@ export class FxWiring {
    * melee whose official ability is a ranged one with a projectile (蒂比: RangedAttack, the sim's 天空行者 melee) flies
    * that projectile for show, at its own speed (R16) [ASSUMED: display only — the sim's damage lands at the blow, covered
    * until the drawn hit]; a direct ranged attack (no projectile of its own: 能天使's, a 阵法术师's beam) is drawn by its
-   * official rows alone when it has any (R4). Returns true when the unit's official attack was drawn (the procedural
-   * shot is skipped).
+   * official rows alone when it has any (R4); a 'mortar' (帝国炮火先兆者's delayed shell, #143) plays its casts only —
+   * the kit's 'bombardShell' / 'bombard' place its projectile's effects at the sim's times (skills.js EMPPNT_SHELL).
+   * Returns true when the unit's official attack was drawn (the procedural shot is skipped).
    */
   attack(src, tgt, kind, time, wound = false) {
     if (!this.ofx.active || !src || !this.idx) return false;
@@ -858,6 +939,10 @@ export class FxWiring {
     if (a) this._casts(a, src, tgt, phase, { owner: !again });
     if (sk) { this.skills.casts(sk, src, tgt, phase, { owner: !again }); if (!again) this.skills.attacked(sk); }
     if (!again) this.attackN.set(id, nth + 1);
+    // a delayed shell (the sim's 'mortar': 帝国炮火先兆者's kitShell — its damage comes with the kit's 'bombard' SHELL_FLIGHT
+    // s later, docs/SIM.md): no projectile flown and no hit window here; the official shell — its target's crosshair,
+    // its falling missile and its explosion — plays with the kit's 'bombardShell' / 'bombard' (skills.js EMPPNT_SHELL)
+    if (kind === 'mortar') return this._drawable(a, sk, src, nth);
     // the hit rows wait for the damage (each target hit: HitEffectOptions); useOwnerToTargetDirection turns the hit
     // along the blow
     const keysOf = (rows) => rows.flatMap((e) => this._rowKeys(e, src, nth).map((k) => ({ k, along: !!e.useOwnerToTargetDirection })));
@@ -959,6 +1044,28 @@ export class FxWiring {
     return Math.max(0.04, Math.min(1.5, Math.hypot(tgt.x - src.x, tgt.y - src.y) / speed));
   }
 
+  /**
+   * An enemy's attack blackboard over the follow-up shots its index records (round 92, DESIGN §37.391):
+   * `<ability>.attack@times` shots in all, `<ability>.attack@hit_interval` s apart, the ability named by its node's last
+   * part ('…/Body/Attack' → 'Attack'). 自制投石机's MultiRangedAttack records one extra shot with no delay
+   * (`additionalTimes` 1, `triggerDelta` 0), which drew two stones at once; its talent blackboard (data/enemies.json
+   * `talents.bb`) says 3 stones 0.3 s apart, as the sim's volley lands them (content/enemies/special.js catapultVolley)
+   * [ASSUMED: the ability reads its blackboard at run time]. Both keys are needed; no other enemy of the data has them.
+   */
+  _bbShot(src, group, shot) {
+    if (!shot || !src?.isEnemy || !src.info) return shot;
+    let rec;
+    try { rec = typeof this.opts.record === 'function' ? this.opts.record(src.info) || null : null; } catch { rec = null; }
+    const bb = rec?.talents?.bb;
+    const name = String(group?.node || '').split('/').pop();
+    if (!bb || !name) return shot;
+    const n = Math.floor(Number(bb[`${name}.attack@times`])), d = Number(bb[`${name}.attack@hit_interval`]);
+    if (!(n >= 2) || !(d > 0)) return shot;
+    const times = Math.min(12, n - 1);
+    const additional = shot.additional.length ? Array.from({ length: times }, (_, i) => shot.additional[Math.min(i, shot.additional.length - 1)]) : [];
+    return { ...shot, times, delta: Math.min(2, d), additional };
+  }
+
   /** The MountPointType a shot leaves from (a mount group's point in turn or at random by attack count), or null (muzzle). */
   _shotMount(shot, id, nth) {
     if (!shot) return null;
@@ -1006,7 +1113,8 @@ export class FxWiring {
    * meanwhile covered (no procedural spark) [ASSUMED: the sim keeps its own flight time for the damage]. The hit plays the
    * projectile's onHit and `o.hits`, the attack's own hit rows (R12); the damage or heal the sim lands for the shot before
    * the drawn hit is the shot's (`_expect`, R3 / R9; not for a drawn follow-up shot, `o.followUp`). `o.dur`: a flight
-   * time of its own (a shot flown for show, R16). Returns the battle seconds until the hit.
+   * time of its own (a shot flown for show, R16). `o.ref`: an object that gets `cut()`, ending the flight where it is
+   * now (a kit shell that went off before its end point: SkillFx._launch). Returns the battle seconds until the hit.
    */
   _fly(proj, src, tgt, kind, time, o = {}) {
     const su = this.unitOf(src), tu = this.unitOf(tgt);
@@ -1076,6 +1184,7 @@ export class FxWiring {
       important: true,
       track: (fx) => {
         if (flight.done) return;
+        if (flight.cut) { finish(fx); return; }   // o.ref.cut(): it stops where its last tick put it
         if (flight.back) { if (!this._stepBack(flight, fx.time, src, sSkin)) { finish(fx); return; } } else step(Math.min(flight.dur, fx.time));
         // direction of travel (Unity frame): yaw in the board plane, pitch with the climb
         const p = flight.pos, q = flight.next;
@@ -1104,6 +1213,10 @@ export class FxWiring {
     }
     if (handle || flight.rope) this.flights.add(flight);
     else this._arrive(proj, tgt, to0, t0 + hitAt, rows, src);
+    if (o.ref && typeof o.ref === 'object') {
+      // the next track tick finishes the flight at the point it has reached (its trail stops there)
+      o.ref.cut = () => { if (!flight.done) flight.cut = true; };
+    }
     return hitAt;
   }
 
@@ -1250,7 +1363,8 @@ export class FxWiring {
     const go = () => {
       const now = this.ofx.time;
       if (tgt && !tgt.destroyed) {
-        for (const k of proj.onHit || []) this.playOn(k, tgt, {});
+        // a binding that plays this onHit from the kit's own fx (claimHit: 斩业星熊 S2) does not play it again here
+        for (const k of proj.onHit || []) if (!this.skills.ownsHit(src, k)) this.playOn(k, tgt, {});
         if (rows) {
           const own = new Set((proj.onHit || []).map(lc));
           for (const h of rows) if (!own.has(lc(h.k))) this.playOn(h.k, tgt, { flipFrom: src || undefined, toward: h.along && src ? beyond(src, tgt) : undefined });
@@ -1260,8 +1374,9 @@ export class FxWiring {
         if ((proj.onHit || []).some((k) => /heal/.test(k))) this.healed.set(id, now);
       }
       // a skill binding places these where the kit's area fx says, for the area's time (SkillFx.bindsReached: 锡人's
-      // flask, 波登可's spores …) — not a second copy at the flight's end (0.3.1)
-      if (src && this.skills.bindsReached(src, proj)) return;
+      // flask, 波登可's spores …) — not a second copy at the flight's end (0.3.1). `arrive` keys were withheld at the
+      // throw and start here (Miss.Christine's range); onHit above already played.
+      if (src && this.skills.bindsReached(src, proj)) { this.skills.landArrived(src, proj); return; }
       for (const k of proj.onReached || []) {
         const kk = lc(k);
         if (kk && this.ofx.lib.has(kk)) this.ofx.spawn(kk, { pos: at.slice(), groundZ: at[2] }, {});
@@ -1333,6 +1448,9 @@ export class FxWiring {
     const hpHit = type == null || HP_TYPES.has(type);
     if (hpHit) this.skills.trigger(v);
     const id = v.id ?? v.info?.id;
+    // an official enemy shell's explosion around it this frame stands for its first HP hit (_blasted), ahead of the
+    // records other attacks wait with (the blast is none of their hits)
+    if (hpHit && this._blasted(id)) return true;
     const m = this._pending(id, time);
     // an attached floating unit's hit lands with its damage (荒芜拉普兰德's wolves: render/vfx/funnelfx.js)
     const fun = hpHit ? this.funnels.damage(v, time, type) : false;
@@ -1349,6 +1467,18 @@ export class FxWiring {
     const ph = this.pendingHit.get(id);
     if (ph != null && this.ofx.time <= ph) return true;
     return drawn;
+  }
+
+  /**
+   * Whether an official enemy shell landed around unit `id` in this frame (SkillFx._shellLanded; the sim deals the
+   * shell's damage in the tick of its 'bombard', right after it): the mark is used up by the unit's first HP hit and
+   * lapses with the frame, so a later hit or a heal on the unit keeps its own effect.
+   */
+  _blasted(id) {
+    const f = this.blasts.get(id);
+    if (f == null) return false;
+    this.blasts.delete(id);
+    return f === this.skills.frame;
   }
 
   /**
@@ -1464,6 +1594,9 @@ export class FxWiring {
     this.skills.release(v);
     this.talents.release(v);
     this.funnels.release(v);
+    this.cannons.release(v);
+    this.orbits.release(v);
+    this.bounces.release(v);
   }
 
   /** b.ev ['skill', id, on] (SkillFx.skill): true when the official layer shows the skill (no procedural burst / aura). */
@@ -1485,9 +1618,12 @@ export class FxWiring {
   sync(views) {
     if (!this.idx) return;
     const list = Array.isArray(views) ? views : [...views];   // (render/app.js passes the views Map's iterator)
-    this.skills.sync(list);
-    this.talents.sync(list);
-    this.funnels.sync(list);
+    this.cannons.sync(list);
+    const actors = list.filter((v) => v.info?.defId !== CANNON_UNIT);
+    this.skills.sync(actors);
+    this.talents.sync(actors);
+    this.funnels.sync(actors);
+    this.orbits.sync(actors);
   }
 
   /**
@@ -1497,6 +1633,9 @@ export class FxWiring {
    */
   simFx(kind, x, y, extra) {
     if (!this.idx) return false;
+    if (this.bounces.simFx(kind, x, y, extra)) return true;
+    if (this.radian.simFx(kind, x, y, extra)) return true;
+    if (this.cannons.simFx(kind, x, y, extra)) return true;
     const t = this.talents.fx(kind, extra, x, y);
     // the floating units stand for the kit's 'drone' / 'drones' / 'droneLock' / 'overload' (render/vfx/funnelfx.js)
     const f = this.funnels.simFx(kind, x, y, extra);
@@ -1506,6 +1645,7 @@ export class FxWiring {
   /** b.ev 'die': the unit's own death effect or the generic one. */
   death(v) {
     if (!v) return false;
+    if (v.info?.defId===CANNON_UNIT) { const drew=this.cannons.release(v,true); this.release(v); return drew; }
     this.release(v);
     if (!this.ofx.active || !this.idx) return false;
     const u = this.unitOf(v);
@@ -1539,7 +1679,7 @@ export class FxWiring {
    * (TalentFx.deployed, once per life: an enemy's AppearSyncedTalent auras, its birth effects). Returns true when drawn.
    */
   spawned(v) {
-    if (!v || !this.idx) return false;
+    if (!v || !this.idx || v.info?.defId === CANNON_UNIT) return false;
     return this.talents.deployed(v);
   }
 
@@ -1554,6 +1694,7 @@ export class FxWiring {
     this.pendingHit.clear();
     this.healed.clear();
     this.inAir.clear();
+    this.blasts.clear();
     this.chains.clear();
     this.keyCache.clear();
     this.attackN.clear();
@@ -1561,6 +1702,10 @@ export class FxWiring {
     this.skills.clear();
     this.talents.clear();
     this.funnels.clear();
+    this.cannons.clear();
+    this.orbits.clear();
+    this.bounces.clear();
+    this.radian.clear();
     this.forms.clear();
     this.lastTargets.clear();
     this.picks.clear();

@@ -26,6 +26,7 @@ import { data } from '../data.js';
 import { updateRotateHintPwaI18n } from './device.js';
 import { html } from './components.js';
 import { ComboBox } from './comboBox.js';
+import { PRODUCT_CONFIG } from '../product/config.js';
 
 /** The switch's own label, in both languages (whoever opens it may not read the current one). */
 const SWITCH_LABEL = 'Language / 语言'; // i18n-ignore
@@ -299,6 +300,8 @@ export function langMenuModel(langs, current) {
 
 /** The note itself (a msgid: each pack words it in its own language). */
 const MACHINE_TRANSLATION_NOTE = N_('当前语言的界面文字为机器翻译，可能不够准确，欢迎在 GitHub 上指正。');
+/** Version game-text overlay marked community / unofficial (e.g. act3 Terra Archive fills). */
+const COMMUNITY_GAME_TEXT_NOTE = N_('当前版本的游戏文本含非官方翻译（部分为机翻，Terra Archive），可能与正式英文有出入。');
 
 /**
  * The note under the language switch in 设置 (ui/settings.js): while the current language's pack is marked as a machine
@@ -311,11 +314,42 @@ export function machineTranslationNote() {
 }
 
 /**
- * The language menu: null when the release profile is Simplified Chinese only.
+ * Settings note while the active version's own English game-text overlay is a community translation
+ * (`meta.communityTranslated` on `data/versions/…/i18n/en.json`), like the machine-translation mark for language packs.
+ * @returns {string | null}
+ */
+export function communityTranslationNote() {
+  return data.contentGameTextMeta()?.communityTranslated === true ? t(COMMUNITY_GAME_TEXT_NOTE) : null;
+}
+
+/**
+ * The language menu: 中文 | English | … as buttons, or the custom listbox when there are many packs.
+ * Returns null when `PRODUCT_CONFIG.showLanguageSelector` is false.
  * @param {{ class?: string }} [props]
  */
 export function LangToggle({ class: cls } = {}) {
-  return null;
+  if (!PRODUCT_CONFIG.showLanguageSelector) return null;
+  const lang = useLang();
+  const menu = langMenuModel(useLangs(), lang);
+  const pick = async (code, select = null) => {
+    if (!code) return;
+    const switched = switchLang(code);
+    const request = langRequest;
+    await switched;
+    // A failed current request keeps the displayed language; stale requests must not reset a newer pending pick.
+    if (select && request === langRequest) select.value = getLang();
+  };
+  if (menu.kind === 'select') {
+    // Controlled by the applied language. A pack that fails to load never moves `lang`, so the
+    // shown value snaps back without writing a native select (the old select.value reset).
+    return html`<${ComboBox} class=${`lang-toggle lang-select${cls ? ` ${cls}` : ''}`} testId="lang-toggle" label=${SWITCH_LABEL} value=${lang}
+      options=${menu.items.map((it) => ({ value: it.code, label: it.label, lang: it.htmlLang, title: it.title, dataLang: it.code }))}
+      onChange=${(e) => pick(e.currentTarget.value)} />`;
+  }
+  return html`<div class=${`set-seg lang-toggle${cls ? ` ${cls}` : ''}`} role="radiogroup" aria-label=${SWITCH_LABEL} data-testid="lang-toggle">
+    ${menu.items.map((it) => html`<button key=${it.code} type="button" role="radio" lang=${it.htmlLang} aria-checked=${it.on ? 'true' : 'false'}
+      class=${it.on ? 'is-on' : ''} data-lang=${it.code} title=${it.title || undefined} onClick=${() => pick(it.code)}>${it.label}</button>`)}
+  </div>`;
 }
 
 /**

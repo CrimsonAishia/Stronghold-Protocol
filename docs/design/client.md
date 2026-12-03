@@ -4,9 +4,27 @@ Part of [DESIGN.md](../DESIGN.md) (the index; section numbers are global).
 
 ## 9. Client rendering contract (public/js/render)
 
+Resting operators in the hand use 90% body scale about their feet and a downward visual offset corresponding to
+0.15 tile toward the front of their existing pad (UI tuning, 2026-11-17). Shadows follow; head markers and equipped-item
+icons follow the adjusted head height at their original sizes. Own and scouted prep views share this presentation.
+Dragging / deployment restores normal presentation. Tile geometry, logical coordinates, tile picking, loose equipment,
+temporary reserves, summons and battle operators keep their existing behaviour.
+
+Loose equipment in the hand, the temporary row and 规程's equipment row is its shop icon without the plate's frame and
+black backing (GitHub #993, §37.335): the icon's longer side is `BENCH_ITEM.size` 0.62 tile, the official world size of
+the 坚守盾牌 model (228 skeleton units × 0.01 × 0.27), inside the box the plate took, so the drawn rect, the drag point
+and tile picking are unchanged. A soft glow in the tier / 精锐 colour replaces the frame's colour; the framed '?' plate
+shows until the icon loads, and equipped-item pips keep their frame. [ASSUMED] One size for every item, the existing
+0.12-tile float, and the glow (the official model carries no tier mark).
+
 Normal healing ranges use cyan-blue battlefield highlights; damaging ranges keep orange. Placement previews and
 inspected operators / healing summons resolve the same loadout record (dmgType heal or attackKind heal).
 The solid fill, Pixi stripes and SVG stripes share that choice, preserving highlight groups and orientation.
+
+选中干员与部署朝向共用 `RangeStripes`：3D 斜纹位于棋盘与干员画布之间，覆盖 Boss 受击区时仍然可见。
+范围沿 BOARD 坐标投影，裁剪整备／暂存行及渲染器返回的空投影；关闭详情、重选或开始拖动时清理。
+详情打开期间切换 2D／3D，斜纹随画布重新挂载；2D／DOM 使用原有纹理。
+
 This does not recolour the card mini-map or infer a healing range from profession, incidental healing, regen, or skill
 text. Special skills that change the displayed ability need separate verified display metadata. Colour families follow
 [PRTS combat mechanics](https://prts.wiki/w/%E4%BD%9C%E6%88%98%E6%9C%BA%E5%88%B6#%E6%94%BB%E5%87%BB%E8%8C%83%E5%9B%B4);
@@ -14,12 +32,14 @@ the exact RGB values are this UI's palette, not extracted official constants.
 
 **Match transition cues.** A round start has one `RoundPopup` (round, income and spectator state). Entering rest,
 ordinary combat or an Improv draft adds no central phase banner; the top bar still identifies the phase. A shared
-draft reaching the viewer's unpicked turn plays one `轮到你选` cue and its sound — in solo simulation too (decision 7
-of 2026-10-22, kept on 2026-11-14, history §37.225). Spectators and personal 教鞭 choices do not play that cue. `screens/game.js` owns the cue, using the installed theme's
+multiplayer draft reaching the viewer's unpicked turn plays one `轮到你选` cue and its sound. Solo simulation,
+spectators and personal 教鞭 choices do not play that cue (official solo recording in PR #946, history §37.230,
+revising the solo rule retained in §37.225). `screens/game.js` owns the cue, using the installed theme's
 existing banner or the default disc, never both; the choice overlay keeps its persistent turn status and countdown.
 A queued or visible cue expires when that turn ends, its card is picked or the phase changes, and loading theme art
 does not replay a consumed turn. The round plate may finish before the cue; it never causes a second round plate.
-Source: player report and confirmed acceptance criteria, 2026-11-14; no gameplay or simulation changes.
+Source: player report and confirmed acceptance criteria, 2026-11-14; [official solo recording](https://github.com/sganggs/Stronghold-Protocol/pull/946#issuecomment-6881541711),
+2026-11-15 (round 3, about 36.5 s); no gameplay or simulation changes.
 
 Match-information bond entries (#915, history §37.98) open the existing `BondPopup` directly: the in-game chips,
 briefing discs and strategy information discs share its effects, member list and ban marks. `MatchBondDialog` shares
@@ -28,7 +48,8 @@ or leaving preparation also removes it. In-game ownership, live layers, morph ru
 view data; opening a member closes the information overlays before showing its operator card. Before combat the
 member grid is informational. Mode activation bans and drawn incomplete lineups keep their existing distinct meanings.
 On 规程, when the owner's bond entry carries `effectId`, the popup and the strip tier read that effect
-(`effectDescParams`, `displayThresholds`, `params`) instead of the bond's own effect. The effects column shows the
+(`effectDescParams`, `displayThresholds`, `params`, and `phaseType` / `phaseCounts` for the stage numeral, §37.341)
+instead of the bond's own effect. The effects column shows the
 current command line, each replacement the battle uses, and a retained opening passive when that buff is still the
 opening band's. A zero-count mapped row is popup data only; the strip does not draw it. A mode-off bond stays the
 grey disc and does not take the replacement text.
@@ -138,7 +159,44 @@ their attack clip.
 
 A normal attack's wind-up (`UnitView.windUp`, started by `app/windup.js` ahead of the 'atk') turns an enemy toward
 that attack's target with the same rule as `onAttack` (|dx| > 0.1) the moment the clip starts (#869, DESIGN §37.54).
-Operators keep their deploy direction. The clip's start time is unchanged.
+Operators turn by their own rule below. The clip's start time is unchanged.
+
+Operator attack facing (PR #730 by @Seals-awa, DESIGN §37.329; `render/facing.js`, `UnitView._faceTurn`): an operator's or
+summon's **model** turns toward the target of an attack when that attack starts — the look-ahead's wind-up once
+`SpineActor.windUp` accepted it, or, for an attack no wind-up started (a late batch, a lead too short), its strike in
+`onAttack` (`woundUp` tells the two apart) — and keeps that facing until the next attack starts. Nothing else turns it:
+not the end of the attack clip, not the target's death or departure, not a delay (the maintainer's frame-by-frame
+measurement of the official recordings, 2026-10-21: the model turned back exactly on the frame the next attack started,
+and stayed turned ~1.7 game s with nothing in range); a long idle keeps it too [ASSUMED]. The direction is the
+official one disassembled by the contributor (docs/research/10-face-logic.md): `ParseDirection` with the 0.25
+horizontal bias picks UP / RIGHT / DOWN / LEFT, the mirror keeps its side inside the ±0.2 dead zone — on the raw x
+offset, |dx| ≤ 0.2 tile [ASSUMED: the method compares the x it is given, and the caller, whose body was not read, runs
+a TOO_CLOSE test on |v|² that only fits a raw offset] —, and closer than 0.25 tile nothing is judged; UP asks for the
+Back model, DOWN for the Front one, a horizontal target keeps the skeleton and only mirrors [ASSUMED: the contributor's
+comparison with the official game]. The turn lasts `FaceSwitcher._switchTime` = 0.15 game s (all 471 operator art
+bundles, `tools/local-extract/face_switcher.py`; ~0.13 measured by the maintainer): the model is squeezed edge-on, the
+mirror flips there and the Front ⇄ Back swap is asked for there; the attack it started with goes on on the new model
+(`_holdAttack` / `_resumeAttack`; only a swap the turn asked for, so #786's skill swap still shows its skill clip). The
+official effects place by the side the running turn ends on (`UnitView.settledFacing`, read by `FxWiring.pose` and
+`boneOffset`): the wind-up's cast effects and a late strike's shot spawn in the turn's first frame; the skeleton they
+read stays the one loaded. An area attack — more than one distinct target of one source in a `b.ev` batch, marked once
+at ingestion (`markAreaAttacks`), so a late batch is grouped too — does not turn [ASSUMED: the PR's rule the maintainer
+asked for]; nor does a stunned, frozen or sleeping model. A batch is a server field's 3-tick drain (one `gt`); a field
+the local runner plays (`battle/runner.js`) sends one batch per rendered frame, so its tick count follows the frame
+rate, and a catch-up frame keeps only the state-bearing events (`keepsState`: no `atk`, so nothing turns then). The
+official per-ability face modes (`render/faceModes.js`, the contributor's extraction: 109 operators with a non-`Target`
+row) pick the row of the clip being played (the running skill's first, its first attack's `FirstCastTarget` row apart
+from the later ones); rows that still disagree on what the model does (none / deploy / target: the nameless default
+rows of 新约能天使, 阿米娅, 夕 and others, the `Attack` rows of 百炼嘉维尔, char_4126_fuze and char_4182_oblvns — 13
+operators, listed in test/render/face-modes.test.js) resolve to `Target` [ASSUMED: the table's order is the
+extraction's, not a priority]. `none` keeps the facing, `Default` goes back to the deployed facing at the attack's start
+[ASSUMED timing], `FirstCastTarget` keeps the running skill's first target, `Front` only mirrors; the direction clips of
+`ForceToDirection` / `CheckDownAttack` are not played and `escapeTime` is not read. Operators without rows (7 of the
+pool's, and summons) use `Target` [ASSUMED]. #786's skill model rule reads the turned facing (`_facesUp`). A
+(re)deployment and `setDir` settle on the deploy direction, and so does every view that is built again — a reconnect,
+watching another field, the local runner's hidden-tab backlog re-entered from the field meta — until its next attack:
+the facing is no part of the snapshot. Display only: `dir`, the range, targeting, blocking, the ground wedge, the sim,
+the protocol and the goldens are unchanged.
 
 The pre-game text fit (§35.56): while a strategy status shows, the draft's step name gives way at 大 / 特大 at any
 width, and at heights ≤ 640 px; 小 / 中 retain it in taller windows. The guide button keeps its width. On short screens
@@ -148,9 +206,17 @@ reroll banner's bottom margin follow the measured header / footer geometry (hist
 
 Picture-only outfits (B6, §35.4): per the maintainer's 2026-10-18 option A, a `skins` record with pictures and no
 Spine is wearable, labelled 「仅更换头像与立绘」. Owner-specific cards / panels / results read that seat's choice;
-missing pictures and the battle model use the effective operator's defaults. #686's visibility switch and
+missing pictures and the battle model use the effective operator's defaults. The canvas shop's cards follow the shop
+owner's choice too, through `cardModelFromSlot`'s `ownerSkin` resolver (§37.240). #686's visibility switch and
 stand-in / DIY resolution remain in force. [ASSUMED] E2 picture and illustration fields count too; metadata alone
 does not. Official field separation and the exact fallback / live-update contract: [SKINS.md](../SKINS.md).
+
+Outfit voices (#733, §37.330): an operator skin's `voice` / `voiceJp` / `voiceEn` / `voiceKr` / `voiceNative` replace
+the operator's lines per dub and slot while it is worn (`audio.js voiceLine`'s `outfit`; a missing slot or an empty list
+is the operator's own); the player's 语音语言 still picks the dub. Which outfit: the speaking unit's own seat by
+`render/app.js skinOf`'s rule (`audio.js wornSkinKey`; `installAudio` feeds the seats and `me`, `ui/settings.js`
+显示其他玩家的皮肤), the detail panel's 选中 the card's (`selectVoiceOutfit`), the settlement this seat's. Details:
+[SKINS.md](../SKINS.md).
 
 ### Official battle effects (官方特效; render/vfx, 0.3.0)
 
@@ -209,8 +275,10 @@ history and the open points: DESIGN §32.14.25.
   direct blow's damage lands (else the generic hit by damage type) — a projectile attack's with its projectile's hit, the
   damage or heal the sim lands for a shot before its drawn hit covered by it (round 46, §33.16 "Hits against the sim's
   timing") —; a direct ranged attack with official rows draws no procedural shot; a chain's bounces after an official
-  shot of a chain projectile draw its line and hit (`wiring.chain`). One attack on several targets — the sim sends an
-  'atk' per target in one tick — casts once (its target rows play on each). Index version 2 (0.3.0 Phase 3c, §33.16): a
+  shot of a chain projectile draw its line and hit (`wiring.chain`); an 'atk' of kind 'mortar' (帝国炮火先兆者's shell,
+  which the sim lands with the kit's 'bombard' 3 s later) plays its cast rows only — the kit's 'bombardShell' and
+  'bombard' place its projectile's start, trail and reached effects (§33.16 Enemies' areas; GitHub #143). One attack on
+  several targets — the sim sends an 'atk' per target in one tick — casts once (its target rows play on each). Index version 2 (0.3.0 Phase 3c, §33.16): a
   melee blow of a unit that is blocked or blocks (UF.BLOCKED), and every attack of a mode without `attack`, plays the
   mode's `combat` (so does a 领主's ranged-kind 'atk' on the enemy it blocks, round 46); a group ability plays the sub-abilities that fire (a Parallel group all, a Random group one picked by
   a seed of the unit's id and attack count, the others the one that fits the attack's kind) and flies the first one's
@@ -223,7 +291,8 @@ history and the open points: DESIGN §32.14.25.
   burst attack left out); a shot leaves from its ability's `mount` (a `mountGroup`'s points in turn or at random) and a
   multi attack flies its `additionalTimes` follow-up shots every `triggerDelta` s. Also the generic heal hit, the status
   loops (`generic.status` by the sim's status names) on the unit's mount point while they last, and the unit's own death
-  / deploy effect or the generic one. A drawn official hit replaces the procedural spark and slash (the numbers stay);
+  / deploy effect or the generic one. A drawn official hit replaces the procedural spark and slash and a splash
+  attacker's ground ring (the numbers stay; the ring until GitHub #143);
   what index.json does not drive — a unit it does not list, a chain no official shot opened, an enemy skill no signal opens (Skills,
   below), a talent no signal binds (Talents) — stays procedural. `mounts.js` reads the skin's points (HitPoint, Muzzle,
   HeadPoint, Special points; front / back skeleton, mirrored for a unit facing left) at the unit's feet — a point a
@@ -325,13 +394,57 @@ history and the open points: DESIGN §32.14.25.
   and `tools/perfbench.mjs --fx`; `tools/vfx-skill-coverage.mjs` prints the roster's plan coverage and what the battle
   view plays of it.
 
+### The regulation shop canvas (§37.240)
+
+A regulation shop may be painted on a canvas instead of the DOM shop bar (`public/js/ui/shop/` + `public/js/render/shop/`).
+The gate is a capability, not a flag: `ui/shop/gate.js shopCapability` requires an `OFFICIAL_THEMES` id whose installed
+local group carries `prefabs.json`, `card.json` and `shop.json`, and `shopWebglGate` then requires a ready preload only: a spectator seat has no `m.private` and gets no shop at all, while a stand-in or
+DIY row renders like any other card (the model composes its record); a seat that may not buy (`ROUND_START`, 已准备, `SP_DRAFT`,
+a pending personal choice or plugin offer) still mounts the canvas, but `ShopCanvas` publishes `locked: !editable`: the cards take the prefab's
+`disable_matte` and `aria-disabled`, and a tap opens the detail instead of arming (the panel is not folded into `state_disable`);
+a promotion or special reward keeps the canvas and
+draws every `offer.slots` card at price 0 in the same row instead (a 6-slot offer grows the row, a 2/3-slot offer keeps
+the last positions, the item slot is hidden; 稍后 returns to the normal row, and the in-canvas control then names the
+pending offer — 选择{title} (选择晋升奖励 / 选择定向投放 / 选择见者有份 / 选择寻呼模块 / 选择松果 / 选择特殊招募 /
+选择装备补给): the seven known names are six glyphs at most in zh, while any other title (a plugin's or a custom
+strategy's) names the offer too, and the prefab's `bestFit` shrinks the face to the pill as the other
+languages' templates do (en drops the verb). The hotspot's aria-label carries the offer's title in both states
+(including 稍后), and no separate header strip is drawn on the canvas. Card marks (skill badge,
+替补 / 自选, owned-copy pips, 可晋升) are a DOM overlay inside the card hotspot, in the DOM shop's own wording and
+colours: they follow the card box every frame, keep their `title` tooltips, enter the card's accessible name, and
+grow to the right so the four languages fit. Positions are the owner's PSD percentages of the visible card box
+(156 × 200 design units) converted to the overlay's own box — the card prefab's root, 157 × 207 — with
+`x' = (0.5 + x·156)/157` and `y' = y·200/207`. 设置 → 外观 has `shopSkillIcon` (卡面技能图标展示: the skill badge, off by
+default since 2026-11-29 — the official cards have none — and shared with the DOM bar, so offered with every theme) and
+two canvas-only switches (`shopMarkStandIn`, `shopMarkProgress` — 可晋升 and the owned-copy pips share the last — on by
+default). The marks never take the two
+taps or the right-click detail away. A folded shop folds the reward control away with refresh/freeze; 设置 → 操作 → 折叠商店时保留奖励按钮
+(default off) keeps a copy of the same prefab pill on the folded tab while an offer is pending, and clicking it
+unfolds and shows the reward row.
+No config value takes part; choosing a theme without the documents is the rollback, and `ShopBar` is unchanged.
+`ui/prefab/shopDocs.js` reads the three documents from that group (an imported official pack's documents come from
+its stored bytes — the page's `connect-src 'self'` forbids fetching a blob) and `ui/shop/adapter/model.js` turns
+`m.private` into the render model; the canvas only paints it. The row clock is the server's
+`shop.refreshSeq`: the slots clip plays when it changes (not on the first frame, nor on a purchase, freeze, price or level
+change); a push without the field (an older server) falls back to a client counter over `shopSignature`. A failed mount, update or
+WebGL context falls back to `ShopBar` once: `ShopCanvas` reports the failure and stops pushing. The runtime and the theme's
+`@font-face` sheet are preloaded only for a seat that can own a shop (`seatHasShop = !!priv && alive`): a spectator seat and an
+eliminated seat install nothing, and the sheet is removed when the seat or the match ends (a later mount installs it again);
+the canvas itself still mounts by `showShop`'s phase condition. The operator cards'
+portraits follow the shop owner's outfit through the model's `ownerSkin` resolver, the same selection the DOM card's
+`OperatorImage` reads (§37.240). Fonts come from the manifest's `fonts` group — an optional local-extract group like
+`ui/cursor` (a full extraction attempts it; a missing install or a pinned-byte mismatch only warns, and an absent key
+is not stale) — only the families the documents draw are awaited, and a missing face falls back like the DOM shop
+bar's text (a packaged host drops the group and draws with the system stack). Mobile / touch and desktop Firefox have
+no dedicated check and are not a support promise.
+
 ---
 
 ## 10. Client UI (screens & components)
 
 Look & feel: research 06 §11–§12 (near-black green-grey panels, mint `#4ed8af` accents, gold prices, bracket frames, hexagon badges, bond discs, 7-segment countdown). Fonts: Noto Sans SC (Google Fonts with local fallback), Bender/Novecento self-hosted for numerals and Latin micro-labels.
 
-Screens: **Entry film** (once per full page load, including a reload into the lobby, and not again on the way back from a match, `ui/entryFilm.js` / `ui/allianceScene.js`: the event's opening rebuilt from a 30 fps recording with its own sprites and sound — the entry cue `act1autochess_g_ui_load` and the lobby music from its top, as the recording mixes them; the player's own lobby music is not taken over, and a file that arrives while the film holds the music is handed to audio.js at once; a 点击进入 card first while the page may not play sound, a tap skips; none under reduced motion, without the art pack, or when a sprite file fails to load or is not in within 1.2 s (the title is already on screen; the sprites stay cached for the next load); whether it plays is decided when the title is entered, so a phone that is portrait then does not start it after a later rotation. [ASSUMED] The bars, cables, INPUT slab, glyph line and the lock-on box's contour rings have no sprite and are flat shapes drawn to the recording; the Latin labels inside the film are part of the picture in every language, and only 卫戍协议: 盟约 goes through t()), **Title** (the event's lobby scene behind it — the night map `entry/bkg_01` giving way to the dusk `entry/bkg_02` on a 20 s cycle, the moment the film ends on — once those sprites have loaded, and `entry/season_logo` at the film's size; while that scene is up the old haze, radar, TARGET POINT, bottom glow and corner reticles stay hidden, and the film's logo and the login box remain; the season art backdrop, or the CSS radar and ridgelines, when a sprite is missing or its file fails to load; 开始 → nickname), **Lobby** (laid out like the event's entry, PR #643 split 6: the same night / dusk scene behind it once those sprites have loaded — without them, or when a file fails to load, the official entry backdrop `entry/entry_bkg_01` / `entry_bkg_02` and emblem `entry/season_logo` in radar rings — a dark field and the title's dot emblem without the art pack —, or one of the generated 大厅场景 (夜巡 / 霜原 / 烬野 / 静默, `ui/hubScene.js`, original drawings) and the player's own picture / video over it with its 暗度 (大厅背景与音乐, `ui/lobbyMedia.js`, PR #643 split 8 — the same dialog sets the player's own lobby music: `audio.setLobbyTrack`, every screen whose BGM key is `lobby`, decoded from the file's bytes; the files stay in this browser's IndexedDB, and the site CSP's `media-src 'self' blob:` is that video) —, the 成就统计 card — the lobby's statistics entry, the top bar has no 统计数据 chip (the maintainer's decision of 2026-10-21) — (a dusk scene with the emblem, the official trophy medal `medalIcon/*` and count — the same trophy number as 统计数据's 获得奖杯 — and the LV, counted from this browser's records as the settlement counts it; read without writing, again whenever 统计数据 closes; it opens the 成就统计 window — `screens/stats.js` AchievementDialog, a `Modal` under an orange banner with the profile, bond and strategy records of this browser, no gameplay-plugin match in its peak or strategy marks (`ui/stats.js` achievementRecords, also 统计数据's unless 含插件对局), loading chess / items / backups for the lineup, 查看完整统计 → 统计数据; on screens ≤ 520 px tall, where the left column gives way, a 成就统计 plate under the right column's two opens it [ASSUMED: remake layout]), the 密钥加入 tile (a remake shortcut to 选择同盟方式 [ASSUMED]) and 作战提示 at the left, the light S.W.E.E.P.报告 / 干员调配 plates at the right, the 独立模拟 / 同盟模拟 entries at the bottom right (the cards follow 文字大小 as a whole — 2.3 × 1.34 `--t`, the icon .42 `--t`, the names .3 `--t` wrapping between words (Korean between words only, `word-break: keep-all`), the text below the icon (the card's top padding; on a short screen the decorative line beside it, .44rem), both cards one height; Japanese never starting a line with a small kana or ー (`line-break: strict`); on a short screen the entries are at least 128 px wide and their text is its 中 size plus a pixel a step (`--t-step`, theme.css); a plate's label wraps beside its glyph rather than an ellipsis; the title follows 文字大小 while it fits on one line clear of the side columns [ASSUMED: the sizes, §35.18 text-fit review and its review]); 独立模拟 opens 选择模拟协议 — a full-screen `Modal`: the selected difficulty's scene and brief at the left (`ui/protocolScene.js`: the official `modeChoice/*_rhodes_island` picture as an SVG `<image>`; around it original drawings [ASSUMED: no official source] — a survey grid, two squares of defenders (more with the difficulty, decoration only), a cable with a light running down it, a callout; the drawn hull when the picture fails to load; it comes up dark, then in the new colour, on each change), the four difficulty cards down the right (a 5.6rem column, at least 300 px [ASSUMED]; the chosen one slides out with the 已选定 stamp; where they do not fit their column — 大 / 特大, a small window, a long language — they drop their descriptions, then show their names only, the brief adding the chosen difficulty's effects and rounds: `pickCardFit`, `data-fit` [ASSUMED]), the test-room box in test mode, 开始独立模拟 —; 同盟模拟 (or 密钥加入) opens 选择同盟方式 — a full-screen `Modal`: a radar (original drawing, `ui/allyArt.js`; its read-outs hold still with reduced motion) with 玩法说明, the 创建同盟 card, which creates the room at once at the remembered difficulty, changed by the host in the room (the event's 联合模拟, research 06 §3.2; the maintainer's decision of 2026-10-21 — `room.create` without a difficulty also starts at 标准, server/lobby.js `DEFAULT_DIFFICULTY` [ASSUMED]), the test-room box under it in test mode, and the 加入同盟 card: the key field (the project's `TextField`: IME-safe Enter, the normalised key written back, no length cap before `normalizeCode`, so a long pasted invite link keeps its key; its placeholder the field's name 同盟密钥 on a short screen and wherever the whole 输入同盟密钥 / 粘贴邀请链接 does not fit the field — `TextField placeholderShort`) with 观战, the recent keys, which only fill it, 加入同盟; the difficulty is remembered (`sp.pref.lobby.difficulty`: 独立模拟's pick and the host's room pick once the server took it); 转场 (PR #643): the hub and both dialogs come up from black, their panels sliding in one after another, and the 已选定 ring is drawn on each pick — none with reduced motion; a 设置 button left of 玩法说明 opens the title screen's settings dialog, GitHub #238; the S.W.E.E.P. plate opens the read-only **S.W.E.E.P.报告** — `screens/sweep.js`, a full-screen `Modal`: 盟约报告 / 策略报告 / 敌方资料 after the event's report screen, and the enemy codex whose per-stat letter grades are the official handbook bands, factions.json `handbookLevels` from enemy_handbook_table `levelInfoList`, the enemy's own number beside each), **Room** (laid out like the event's room: 4 tall seat cards — P#, 创建者, the ready state at the bottom, the name plate under the card; a doctor's card shows its 名片干员 portrait: the player's pick from 更换立绘 on one's own card (the project's `Modal`: search, rarity tabs, 默认, the room version's visible chess operators plus its 自选编队 pool (#877), its tiles in one's own outfits, at least 6.6em of the names' font so the names wrap whole; a pref — `ui/seatArt.js cardStore` — sent as `room.card` by `ui/loadoutSync.js installCardSync`, which retries RATE / TIMEOUT / OFFLINE, and which the room sees as `room.state.seats[].card`) [ASSUMED: a pick kept in this browser stands in for the event's account assistant, 名片形象], else one of the 5★/6★ operators chosen by the player id, the same on every client (`ui/seatArt.js`) [ASSUMED: a remake rule]; the portrait wears the player's outfit (the maintainer's decision 4 of 2026-10-21, docs/SKINS.md: one's own card this browser's choice at once, another doctor's the map that seat published — `room.state.seats[].skins` — unless 「显示其他玩家的皮肤」 is off, the default art when this page lacks the appearance; `ui/seatArt.js seatCardSkin`, also on the draft's name cards); without the art pack the avatar frame; the card's text in flow — the badge, 更换立绘 and the tags at the top, the operator's name and the state at the bottom —, wrapping (Korean between words only, `word-break: keep-all`), capped on a short screen at their 中 size plus half a pixel a step above it (`--t-step`, theme.css), the avatar frame (2rem at 小, less as the text grows) shrinking first; the 连接中断 band in flow, hidden on a short screen where the state says it, as is a modded room's 插件内容就绪 tag and your plate's 你 tag (the corner mark says it, `role="img"` named 你 for screen readers); the state as wide as the card (it takes the art's side padding back); Japanese never starting a line with a small kana or ー (`line-break: strict`), and no last line of a single character where a line above can give it one (`text-wrap: pretty` on the paragraphs — the room's status line, 独立模拟's briefing, the hub's tips, 选择模拟协议's description and hint —, `pretty` on 选择模拟协议's big button label too, which grows with it, while the room's big button wraps plainly, since Safari's `pretty` broke its Japanese 「シミュレー|ション開始」 inside the word; `balance` on the short labels — 添加 AI 队友, 等待博士加入, the picker's names —, since WebKit's `pretty` adds lines to short labels; `balance`: Chrome 114+, Safari 17.5+, Firefox 121+; `pretty`: Chrome 117+, Safari 26+, Firefox wraps as before; Japanese strict in every dialog too, and Japanese phrase breaks — `word-break: auto-phrase`, Chrome 119+ — on 添加 AI 队友 and 选择同盟方式's note); on a phone an AI teammate's plate drops the name's 「AI·」 prefix (the avatar's badge and the AI 队友 tag say it) and English 「Copy」 sits higher in its button above 中 (2 px at 特大); 独立模拟's card 2.7 × `--t`, on a short screen at most 3.4rem as a co-op one, its briefing there up to `min(11rem, 62vw)` and tighter above 中 so it does not scroll, the difficulty's code in its title on one line [ASSUMED: the order and caps, §35.18 text-fit review and its reviews]; an empty seat: 邀请 (copies the key) and the host's 添加 AI 队友 (it wraps); the host's 移出 / 移除 AI 队友 at a card's top right —, the 同盟密钥 with 复制 / the link and 干员调配 at the top right, the bottom: the ready count and status, the difficulty pill and ⚙ 同盟设置 — the room's settings, since a co-op room is created before its difficulty is chosen: the host's pill (or ⚙'s 模拟难度 row) opens 选择模拟协议 with 确认, which sends `room.setDifficulty` and closes only once the server took it, its hint giving the server's rules (the other doctors ready again; a plugin mode is left); ⚙ lists the 模拟难度 and the co-op 「AI 队友最后选择」 switch (host, off by default); the others open both read-only (the cards disabled, 由创建者选择 / 由创建者设置) and get a toast when the host changes the difficulty [ASSUMED: a remake aid] —, the big 开始模拟 / 准备就绪 button (its label wraps onto a second line and the button grows rather than cutting it — its own rules in `css/screens/room.css`, 18–20 px on a short screen at 小 / 中 and a pixel more a step above [ASSUMED] —; never squeezed by the status line beside it, a spectator's 观战中 with its eye in the mark's place; a disabled reason in the project's Tooltip; ⚙ takes the event's 快速搜寻 place — matchmaking is dropped, PR #643 keep / drop list of 2026-10-15; a plugin mode shows as an orange chip beside the mode name); the same 设置 button; 转场 (PR #643, [ASSUMED]: the design and timings are the PR's, not a recording of the event): the room comes up from black, the seats rise one after another, and a seat that turns ready (or an AI teammate added while the room is open) flashes once — `ui/transitions.js` useRise, none with reduced motion), **Briefing** (INFO_CHECK, laid out like the event's, PR #643, video 6:29–7:51: a step header — exit and ping, the difficulty, 1/2 确认本局信息 — over one column of sections that come up one after another: 本局遭遇敌方 (the boss art, name, final-assault round, abilities, the stage and the special enemies with icon, name and description — the shared `ui/matchEnemies.js` block, §35.6; the name under each icon and the description in PR #828's Tooltip — hover, keyboard focus on the icon (focusable, named by the type, `aria-describedby` an `.sr-only` copy of the text) or a long press (≥ 450 ms) on touch, with a 10 px floor on phones —, the maintainer's decision of 2026-10-22 (decision 8 of 2026-10-21, variant (b)); [ASSUMED] the layout, no official screenshot of the screen), 核心盟约, 附加盟约 with the legend, 本局禁用干员; 已就绪 x/4 (no colon, research 06 §4.1) and 准备就绪 at the bottom; the setup reroll strip when it applies), **Band draft** (2/2 选择策略: the step header with 本局信息 beside the difficulty and the turn line at the right — 👆 请选择策略 with 跳过选择 / 无法跳过, X 正在选择策略… with an hourglass, 策略选择完成 · 正在进入模拟…; the order as name cards — the doctor's 名片干员 art from `ui/seatArt.js` (the short row crops portraits at `object-position: 50% 40%` to retain faces; [ASSUMED] shared framing from the shipped art, #886, §37), the avatar, the best trophy medal of this browser, the state box, a ✓ that flashes in on a pick; a 4-wide wall of strategy portraits with 已被选择 / SELECTED and the official orange corner badge (`statistics/strategyBadge`) on a strategy with its `bands.victorCount` of clears — `ui/stats.js` strategyBadgeIds, the stats page's rule, via `bandDraft.js` draftRecords, read in an idle callback after the screen is up — and 已通过模拟 N 次 in the detail pane [ASSUMED: local records in place of account data]; a tap opens the detail pane from the right — the order narrows —, 确认选择; after the own pick 已选定策略 replaces the wall; the official 请选择策略 band (`ui/turnBanner.js`) with the 轮到你 sound when the pick becomes the player's, co-op and solo alike (the maintainer's decision of 2026-10-21; [ASSUMED] for solo, the footage shows co-op turns only), once its art is in — the sprites are fetched as a room is entered (`main.js warmGameData`), the match screen opens and the draft mounts; a turn whose art is still loading plays the band as soon as it arrives (it never takes a click), up to 5 s (`TURN_BANNER_LATE_MS`, [ASSUMED]) after the turn began; 本局信息 opens the briefing's leader (name, abilities and final-assault round), battlefield, special enemies (icon, name and description), bond rows, legend and banned operators again in a read-only dialog — shared `ui/matchEnemies.js` and `ui/matchInfo.js` blocks, §21.28, §35.6; when the draft is over the screen stays `DRAFT_HOLD_MS` 0.7 s on 已选定策略 from the last draft snapshot — `gameLogic/draft.js` heldDraftPub —, inert, and goes to black), **协议启动！** (BATTLE_CHECK: the official battleReady/* boot screen as in the event's footage, video 7:43.3–7:46 — the Rhodes Island ship builds up near white out of the screen, shrinks into the ring as it darkens (transform and opacity only, so it stays smooth while the match screen sets up under it), the panel comes with a teal wash, the cards per doctor open out from their avatars with lines into the ship, 协议启动！ settles from large, 正在连接… last (in by 2.1 s); shown from the match screen's first frame and at least `BOOT_MIN_MS` 2.3 s — once its sprites are loaded, else the 协议启动 banner; `ui/protocolBoot.js`. The held draft and this minimum together are the official 3 s BATTLE_CHECK (activity_table enterStepList 协议启动 time 3, `timers.battleCheck`; the maintainer's decision of 2026-10-21), so it starts to leave as 回合开始 begins and the round-1 plate comes in under its 350 ms fade, inside 回合开始's 2 s — [ASSUMED] the 0.7 / 2.3 s split; PR #643 held 1.6 s + at least 3 s off the footage, where the event's client presumably also loads the battle behind 协议启动！), **Game** (Pixi field + DOM HUD: top bar laid out like the event's (PR #643 / #827, §35.18, video 8:01: [🔍] and [🔍▶▶] in bracket frames, + marks, one long band with 回合 N — the number flips on a change — on its left half and the LP tower on its right half — white in a normal round, never over the pending-leak red of GitHub #479 —, the phase capsule as a bevelled plate in the middle with its scenes kept on the pill inside it, and the official deco type above — `hudPanel/frame_deco_txt1` / `txt3` RHODES ISLAND TERMINAL SERVICE over the halves, `frame_deco_txt2` STRONGHOLD PROTOCOL over the plate, aria-hidden, the same words as text without the art pack — a text that gives way under 768 px, where it is wider than the narrowed band — (`ui/hud.js` DecoType); [ASSUMED] the deco placement, the colours, the flip and the second + mark, and the CSS frames, halves, round chip and plate standing in for the unpainted hudPanel `bg_check_btn` / `frame_mid_normal` / `frame_mid_boss` / `bg_round`; under 768 px the halves shrink to their content so a boss round's capsule clears the corners; the HUD waits hidden only while 协议启动！ shows and comes in as soon as it leaves — the plate drops in, the band opens to both sides, the frames slide out, the corners, the team column and the shop follow, ~1.2 s, order and timings [ASSUMED] —, `screens/game.js` hudIn; a capsule scene due meanwhile waits for it, so the round-1 回合开始 kettles and plate play over the visible bar (the maintainer's decision of 2026-10-21); never held behind a plugin window, none with reduced motion) with round/phase capsule (the kill counter reads 已解决 / the round's own enemies: a leak counts, a split child or summon is in neither number, §14; at each phase change the capsule plays a 2–3 s scene of the official hudPanel/trans_* sprites — kettles at 回合开始, the robot meeting the enemy at 作战 / 联防 — none with reduced motion or without the art pack, `ui/hud.js` capsuleFxKind)/LP (live during the own battle, §17.5)/timer/ready, and beside the latency a 观战席 capsule (eye + count, a roster with the host's ✕) while the room has spectators (GitHub #120); bond strip + popups; left team panel with LP/status/emote bubbles, click to watch (a boss round frames the viewer's pair in green, §15); bottom shop bar (level card, 3–5 chess cards — a slot the upgrade just opened is a bare frame until the next refresh, GitHub #332 —, item card, funds, refresh, freeze, collapse; 准备就绪 folds it and cancelling unfolds it, GitHub #138; picking up a piece on the own prep board — 部署干员 / 装备 / reposition, and a legal drop's direction wheel — folds it and zooms to the shop-collapsed prep camera for the interaction's duration, then restores the player's own fold state (the drag never writes it), GitHub #602); detail panel on click/hover (header with bonds, then 特质 — the operator's own effect — right under it, 特性, stats (live: the battle's own numbers / the start-of-battle ones in prep, §18.5), skill, module, equipped items, talents: §17.5); enemy preview drawer (next round enemies with counts, factions; its 本局信息 tab lists the briefing's disabled bonds and banned operators, §21.28); 机变 overlay (the official 悬赏决策 look, the event's video 9:59 – 10:16: the header 「name | description」 over the timing line, the player deciding or 当前轮到你决策 and the countdown at the right — the pick order is no list of its own but a ✓ (picked) / ••• (deciding) on the team panel's portraits, `choiceOverlay.js spMarks`; the official card: a charcoal card in a light frame, framed icon + name, the effect text — data `descRaw` — under it, the taker's round avatar on the top-right corner, a taken card flat grey; two taps — the armed card in a white frame with a ☑ 确认选择 strip, §18.2, §20.7; when a shared draft's pick comes round to the player, and as a solo draft opens (the maintainer's decision of 2026-10-22, decision 7 extended; [ASSUMED] for solo), the official 轮到你选 disc — effectChoose/* sprites, `ui/turnPopup.js` — pops over it for 1.2 s with the 轮到你 sound, after the round plate and the 机变阶段 banner when a draft opens on the player's turn (the wait restarts as each mounts: at most 2 s for the plate, 1.8 s for the banner; [ASSUMED] the order and the bounds), none without the art pack or with reduced motion); merge reward overlay (the promotion reward, or a special offer — 凯瑟琳's 定向投放 … — as item / chess cards under its source's label, with the count of offers queued behind it, §21.2); phase banners, and the official round plate at 回合开始 (`ui/matchPopups.js`, the `roundStartDialog` sprites: the robot · 回合 NN · 获得 +N, the income as m.private.funds rose since the phase before; a watcher — eliminated or a spectator seat — gets 观战中 under it and no 获得, GitHub #236; the 剩余 N 回合 strip from three rounds before the final assault; inside 回合开始's 2 s — in round 1 it comes in as 协议启动！ starts to leave, with the HUD's entry, never over the hidden top bar) and, for 联防, the same plate in orange with the official 联防 faces (`hudPanel/trans_coop4` / `trans_coop3`) and the banner's words; and, once their official art is in, 最终攻势 opens with the merged-LP plate and 隐秘核心 with 隐秘核心已解锁, and the run's end (击败了全部领袖！ / 未能击破隐秘核心 / 模拟中断) shows inside the server's pause before RESULT, never delaying it (`ui/bossPlates.js`); the round's result box at SETTLE (the official 「作战结束」 + 「全员无伤！」 / 「生命值减少 −N」 for the viewer's own LP — after a 联防 the server's charge, `m.public.uniteResult.losses` — with the matching BATTLEOVER sound; none in the boss rounds or for a viewer not in the round; GitHub #235, PR #112); ticker (by broadcast priority, highest first; a leader-damage line plays only in its round and a player's newer one replaces the older, §21.10); toasts; the 协议已失效 dialog when the player's own LP runs out while the team plays on (the project's Modal over the official map, an original pixel face — no sprite exists —, 继续观战 / 离开模拟; `ui/downedPlate.js`); emote wheel; settings (volume, quality, show damage numbers, the optional ammo count)), **Result** (the official settlement flow in the official `settle/*` art, each sprite with a text / CSS fallback, `screens/settle.js`: a radar intro; 个人战报 — the viewer's own outcome (模拟完成 / 模拟中断), rounds, leader medals, the ten lineup slots, bonds, trophies and the level settlement against the official 60 cumulative 卫戍认证 levels (`config.rewards.milestones`) with 每日防卫目标 (`config.rewards.daily`), counted from this device's official records [ASSUMED]; 同盟 — a card per seat, the team's rounds, time and date, the 「非官方」 mark and the `result.tab` plugin slot, 数据详情 = the full report `screens/result.js ResultView` (victory/defeat, rounds, per-player lineup, stats, titles), back to room; a spectator opens on 同盟).
+Screens: **Entry film** (once per full page load, including a reload into the lobby, and not again on the way back from a match, `ui/entryFilm.js` / `ui/allianceScene.js`: the event's opening rebuilt from a 30 fps recording with its own sprites and sound — the entry cue `act1autochess_g_ui_load` and the lobby music from its top, as the recording mixes them; the player's own lobby music is not taken over, and a file that arrives while the film holds the music is handed to audio.js at once; a 点击进入 card first while the page may not play sound, a tap skips; none under reduced motion, without the art pack, or when a sprite file fails to load or is not in within 1.2 s (the title is already on screen; the sprites stay cached for the next load); whether it plays is decided when the title is entered, so a phone that is portrait then does not start it after a later rotation. [ASSUMED] The bars, cables, INPUT slab, glyph line and the lock-on box's contour rings have no sprite and are flat shapes drawn to the recording; the Latin labels inside the film are part of the picture in every language, and only 卫戍协议: 盟约 goes through t()), **Title** (the event's lobby scene behind it — the night map `entry/bkg_01` giving way to the dusk `entry/bkg_02` on a 20 s cycle, the moment the film ends on — once those sprites have loaded, and `entry/season_logo` at the film's size; while that scene is up the old haze, radar, TARGET POINT, bottom glow and corner reticles stay hidden, and the film's logo and the login box remain; the season art backdrop, or the CSS radar and ridgelines, when a sprite is missing or its file fails to load; 开始 → nickname), **Lobby** (laid out like the event's entry, PR #643 split 6: the same night / dusk scene behind it once those sprites have loaded — without them, or when a file fails to load, the official entry backdrop `entry/entry_bkg_01` / `entry_bkg_02` and emblem `entry/season_logo` in radar rings — a dark field and the title's dot emblem without the art pack —, or one of the generated 大厅场景 (夜巡 / 霜原 / 烬野 / 静默, `ui/hubScene.js`, original drawings) and the player's own picture / video over it with its 暗度 (大厅背景与音乐, `ui/lobbyMedia.js`, PR #643 split 8 — the same dialog sets the player's own lobby music: `audio.setLobbyTrack`, every screen whose BGM key is `lobby`, decoded from the file's bytes; the files stay in this browser's IndexedDB, and the site CSP's `media-src 'self' blob:` is that video) —, the 成就统计 card — the lobby's statistics entry, the top bar has no 统计数据 chip (the maintainer's decision of 2026-10-21) — (a dusk scene with the emblem, the official trophy medal `medalIcon/*` and count — the same trophy number as 统计数据's 获得奖杯 — and the LV, counted from this browser's records as the settlement counts it; read without writing, again whenever 统计数据 closes; it opens the 成就统计 window — `screens/stats.js` AchievementDialog, a `Modal` under an orange banner with the profile, bond and strategy records of this browser, no gameplay-plugin match in its peak or strategy marks (`ui/stats.js` achievementRecords, also 统计数据's unless 含插件对局), loading chess / items / backups for the lineup, 查看完整统计 → 统计数据; on screens ≤ 520 px tall, where the left column gives way, a 成就统计 plate under the right column's two opens it [ASSUMED: remake layout]), the 密钥加入 tile (a remake shortcut to 选择同盟方式 [ASSUMED]) and 作战提示 at the left, the light S.W.E.E.P.报告 / 干员调配 plates at the right, the 独立模拟 / 同盟模拟 entries at the bottom right (规程 outside 设置「经典界面」: the official switch, slabs, 请选择模拟难度 and 物资调配处 instead — "规程 lobby: the official screens" below; the cards follow 文字大小 as a whole — 2.3 × 1.34 `--t`, the icon .42 `--t`, the names .3 `--t` wrapping between words (Korean between words only, `word-break: keep-all`), the text below the icon (the card's top padding; on a short screen the decorative line beside it, .44rem), both cards one height; Japanese never starting a line with a small kana or ー (`line-break: strict`); on a short screen the entries are at least 128 px wide and their text is its 中 size plus a pixel a step (`--t-step`, theme.css); a plate's label wraps beside its glyph rather than an ellipsis; the title follows 文字大小 while it fits on one line clear of the side columns [ASSUMED: the sizes, §35.18 text-fit review and its review]); 独立模拟 opens 选择模拟协议 — a full-screen `Modal`: the selected difficulty's scene and brief at the left (`ui/protocolScene.js`: the official `modeChoice/*_rhodes_island` picture as an SVG `<image>`; around it original drawings [ASSUMED: no official source] — a survey grid, two squares of defenders (more with the difficulty, decoration only), a cable with a light running down it, a callout; the drawn hull when the picture fails to load; it comes up dark, then in the new colour, on each change), the four difficulty cards down the right (a 5.6rem column, at least 300 px [ASSUMED]; the chosen one slides out with the 已选定 stamp; where they do not fit their column — 大 / 特大, a small window, a long language — they drop their descriptions, then show their names only, the brief adding the chosen difficulty's effects and rounds: `pickCardFit`, `data-fit` [ASSUMED]), the test-room box in test mode, 开始独立模拟 —; 同盟模拟 (or 密钥加入) opens 选择同盟方式 — a full-screen `Modal`: a radar (original drawing, `ui/allyArt.js`; its read-outs hold still with reduced motion) with 玩法说明, the 创建同盟 card, which creates the room at once at the remembered difficulty, changed by the host in the room (the event's 联合模拟, research 06 §3.2; the maintainer's decision of 2026-10-21 — `room.create` without a difficulty also starts at 标准, server/lobby.js `DEFAULT_DIFFICULTY` [ASSUMED]), the test-room box under it in test mode, and the 加入同盟 card: the key field (the project's `TextField`: IME-safe Enter, the normalised key written back, no length cap before `normalizeCode`, so a long pasted invite link keeps its key; its placeholder the field's name 同盟密钥 on a short screen and wherever the whole 输入同盟密钥 / 粘贴邀请链接 does not fit the field — `TextField placeholderShort`) with 观战, the recent keys, which only fill it, 加入同盟; the difficulty is remembered (`sp.pref.lobby.difficulty`: 独立模拟's pick and the host's room pick once the server took it); 转场 (PR #643): the hub and both dialogs come up from black, their panels sliding in one after another, and the 已选定 ring is drawn on each pick — none with reduced motion; a 设置 button left of 玩法说明 opens the title screen's settings dialog, GitHub #238; the S.W.E.E.P. plate opens the read-only **S.W.E.E.P.报告** — `screens/sweep.js`, a full-screen `Modal`: 盟约报告 / 策略报告 / 敌方资料 after the event's report screen, and the enemy codex whose per-stat letter grades are the official handbook bands, factions.json `handbookLevels` from enemy_handbook_table `levelInfoList`, the enemy's own number beside each), **Room** (laid out like the event's room: 4 tall seat cards — P#, 创建者, the ready state at the bottom, the name plate under the card; a doctor's card shows its 名片干员 portrait: the player's pick from 更换立绘 on one's own card (the project's `Modal`: its tiles in groups — 「本房间版本 · X」 first, 默认 its first tile, with the room version's visible chess operators plus its 自选编队 pool (#877), then 「其他时期 · Y」 newest first from the cross-period roster `/data/card-roster.json`, loaded with the screen (`ui/seatArt.js rosterOperators` / `cardGroups`: each operator once, in the newest other period that lists it — one the room's version lists but its plugins hide stays in the room's group [ASSUMED]; DESIGN §37.325) —, the rarity tabs and the search (`cardMatches`: the shown name, the Chinese one — the room's records, localized in another language, carry it too, `withCardZh` over data.js `listRaw` —, the appellation) over every group, under the grid a line while the roster loads, one with 重试 when it failed and one when the pick cannot show here (on a short screen the note gives way to them), its tiles in one's own outfits, at least 6.6em of the names' font so the names wrap whole; a pref — `ui/seatArt.js cardStore` — sent as `room.card` by `ui/loadoutSync.js installCardSync`, which retries RATE / TIMEOUT / OFFLINE, and which the room sees as `room.state.seats[].card`) [ASSUMED: a pick kept in this browser stands in for the event's account assistant, 名片形象], else one of the 5★/6★ operators chosen by the player id, the same on every client (`ui/seatArt.js`; from the room's own list only, so it never waits for the roster — a pick of another period resolves through the roster and shows the avatar frame while it loads) [ASSUMED: a remake rule]; the portrait wears the player's outfit (the maintainer's decision 4 of 2026-10-21, docs/SKINS.md: one's own card this browser's choice at once, another doctor's the map that seat published — `room.state.seats[].skins` — unless 「显示其他玩家的皮肤」 is off, the default art when this page lacks the appearance; `ui/seatArt.js seatCardSkin`, also on the draft's name cards); without the art pack the avatar frame; the card's text in flow — the badge, 更换立绘 and the tags at the top, the operator's name and the state at the bottom —, wrapping (Korean between words only, `word-break: keep-all`), capped on a short screen at their 中 size plus half a pixel a step above it (`--t-step`, theme.css), the avatar frame (2rem at 小, less as the text grows) shrinking first; the 连接中断 band in flow, hidden on a short screen where the state says it, as is a modded room's 插件内容就绪 tag and your plate's 你 tag (the corner mark says it, `role="img"` named 你 for screen readers); the state as wide as the card (it takes the art's side padding back); Japanese never starting a line with a small kana or ー (`line-break: strict`), and no last line of a single character where a line above can give it one (`text-wrap: pretty` on the paragraphs — the room's status line, 独立模拟's briefing, the hub's tips, 选择模拟协议's description and hint —, `pretty` on 选择模拟协议's big button label too, which grows with it, while the room's big button wraps plainly, since Safari's `pretty` broke its Japanese 「シミュレー|ション開始」 inside the word; `balance` on the short labels — 添加 AI 队友, 等待博士加入, the picker's names —, since WebKit's `pretty` adds lines to short labels; `balance`: Chrome 114+, Safari 17.5+, Firefox 121+; `pretty`: Chrome 117+, Safari 26+, Firefox wraps as before; Japanese strict in every dialog too, and Japanese phrase breaks — `word-break: auto-phrase`, Chrome 119+ — on 添加 AI 队友 and 选择同盟方式's note); on a phone an AI teammate's plate drops the name's 「AI·」 prefix (the avatar's badge and the AI 队友 tag say it) and English 「Copy」 sits higher in its button above 中 (2 px at 特大); 独立模拟's card 2.7 × `--t`, on a short screen at most 3.4rem as a co-op one, its briefing there up to `min(11rem, 62vw)` and tighter above 中 so it does not scroll, the difficulty's code in its title on one line [ASSUMED: the order and caps, §35.18 text-fit review and its reviews]; an empty seat: 邀请 (copies the key) and the host's 添加 AI 队友 (it wraps); the host's 移出 / 移除 AI 队友 at a card's top right —, the 同盟密钥 with 复制 / the link and 干员调配 at the top right, the bottom: the ready count and status, the difficulty pill and ⚙ 同盟设置 — the room's settings, since a co-op room is created before its difficulty is chosen: the host's pill (or ⚙'s 模拟难度 row) opens 选择模拟协议 with 确认, which sends `room.setDifficulty` and closes only once the server took it, its hint giving the server's rules (the other doctors ready again; a plugin mode is left); ⚙ lists the 模拟难度 and the co-op 「AI 队友最后选择」 switch (host, off by default; a switch the server took is this browser's default for the next co-op room it creates, `sp.pref.lobby.aiPicksLast`: 创建同盟 sends a remembered on as `room.setAiPicksLast` right after `room.create` succeeds, never on a join, a host handover or the room's next match — #995, §37.334); the others open both read-only (the cards disabled, 由创建者选择 / 由创建者设置) and get a toast when the host changes the difficulty [ASSUMED: a remake aid] —, the big 开始模拟 / 准备就绪 button (its label wraps onto a second line and the button grows rather than cutting it — its own rules in `css/screens/room.css`, 18–20 px on a short screen at 小 / 中 and a pixel more a step above [ASSUMED] —; never squeezed by the status line beside it, a spectator's 观战中 with its eye in the mark's place; a disabled reason in the project's Tooltip; ⚙ takes the event's 快速搜寻 place — matchmaking is dropped, PR #643 keep / drop list of 2026-10-15; a plugin mode shows as an orange chip beside the mode name); the same 设置 button; 转场 (PR #643, [ASSUMED]: the design and timings are the PR's, not a recording of the event): the room comes up from black, the seats rise one after another, and a seat that turns ready (or an AI teammate added while the room is open) flashes once — `ui/transitions.js` useRise, none with reduced motion), **Briefing** (INFO_CHECK, laid out like the event's, PR #643, video 6:29–7:51: a step header — exit and ping, the difficulty, 1/2 确认本局信息 — over one column of sections that come up one after another: 本局遭遇敌方 (the boss art, name, final-assault round, abilities, the stage and the special enemies with icon, name and description — the shared `ui/matchEnemies.js` block, §35.6; the name under each icon and the description in PR #828's Tooltip — hover, keyboard focus on the icon (focusable, named by the type, `aria-describedby` an `.sr-only` copy of the text) or a long press (≥ 450 ms) on touch, with a 10 px floor on phones —, the maintainer's decision of 2026-10-22 (decision 8 of 2026-10-21, variant (b)); [ASSUMED] the layout, no official screenshot of the screen), 核心盟约, 附加盟约 with the legend, 本局禁用干员; 已就绪 x/4 (no colon, research 06 §4.1) and 准备就绪 at the bottom; the setup reroll strip when it applies), **Band draft** (2/2 选择策略: the step header with 本局信息 beside the difficulty and the turn line at the right — 👆 请选择策略 with 跳过选择 / 无法跳过, X 正在选择策略… with an hourglass, 策略选择完成 · 正在进入模拟…; the order as name cards — the doctor's 名片干员 art from `ui/seatArt.js` (a teammate's card of another period too: the screen loads the roster, and the outfit comes from the room's seats for an operator the match's data lacks, `m.public` deciding alone for its own — `cardSkinPlayers`, the match keeping only its own operators' outfits and the room's seats holding the map from before the start; DESIGN §37.325; the short row crops portraits at `object-position: 50% 40%` to retain faces; [ASSUMED] shared framing from the shipped art, #886, §37), the avatar, the best trophy medal of this browser, the state box, a ✓ that flashes in on a pick; a 4-wide wall of strategy portraits with 已被选择 / SELECTED and the official orange corner badge (`statistics/strategyBadge`) on a strategy with its `bands.victorCount` of clears — `ui/stats.js` strategyBadgeIds, the stats page's rule, via `bandDraft.js` draftRecords, read in an idle callback after the screen is up — and 已通过模拟 N 次 in the detail pane [ASSUMED: local records in place of account data]; a tap opens the detail pane from the right — the order narrows —, 确认选择; after the own pick 已选定策略 replaces the wall; the official 请选择策略 band (`ui/turnBanner.js`) with the 轮到你 sound when the pick becomes the player's, co-op and solo alike (the maintainer's decision of 2026-10-21; [ASSUMED] for solo, the footage shows co-op turns only), once its art is in — the sprites are fetched as a room is entered (`main.js warmGameData`), the match screen opens and the draft mounts; a turn whose art is still loading plays the band as soon as it arrives (it never takes a click), up to 5 s (`TURN_BANNER_LATE_MS`, [ASSUMED]) after the turn began; 本局信息 opens the briefing's leader (name, abilities and final-assault round), battlefield, special enemies (icon, name and description), bond rows, legend and banned operators again in a read-only dialog — shared `ui/matchEnemies.js` and `ui/matchInfo.js` blocks, §21.28, §35.6; when the draft is over the screen stays `DRAFT_HOLD_MS` 0.7 s on 已选定策略 from the last draft snapshot — `gameLogic/draft.js` heldDraftPub —, inert, and goes to black), **协议启动！** (BATTLE_CHECK: the official battleReady/* boot screen as in the event's footage, video 7:43.3–7:46 — the Rhodes Island ship builds up near white out of the screen, shrinks into the ring as it darkens (transform and opacity only, so it stays smooth while the match screen sets up under it), the panel comes with a teal wash, the cards per doctor open out from their avatars with lines into the ship, 协议启动！ settles from large, 正在连接… last (in by 2.1 s); shown from the match screen's first frame and at least `BOOT_MIN_MS` 2.3 s — once its sprites are loaded, else the 协议启动 banner; `ui/protocolBoot.js`. The held draft and this minimum together are the official 3 s BATTLE_CHECK (activity_table enterStepList 协议启动 time 3, `timers.battleCheck`; the maintainer's decision of 2026-10-21), so it starts to leave as 回合开始 begins and the round-1 plate comes in under its 350 ms fade, inside 回合开始's 2 s — [ASSUMED] the 0.7 / 2.3 s split; PR #643 held 1.6 s + at least 3 s off the footage, where the event's client presumably also loads the battle behind 协议启动！), **Game** (Pixi field + DOM HUD: top bar laid out like the event's (PR #643 / #827, §35.18, video 8:01: [🔍] and [🔍▶▶] in bracket frames, + marks, one long band with 回合 N — the number flips on a change — on its left half and the LP tower on its right half — white in a normal round, never over the pending-leak red of GitHub #479 —, the phase capsule as a bevelled plate in the middle with its scenes kept on the pill inside it, and the official deco type above — `hudPanel/frame_deco_txt1` / `txt3` RHODES ISLAND TERMINAL SERVICE over the halves, `frame_deco_txt2` STRONGHOLD PROTOCOL over the plate, aria-hidden, the same words as text without the art pack — a text that gives way under 768 px, where it is wider than the narrowed band — (`ui/hud.js` DecoType); [ASSUMED] the deco placement, the colours, the flip and the second + mark, and the CSS frames, halves, round chip and plate standing in for the unpainted hudPanel `bg_check_btn` / `frame_mid_normal` / `frame_mid_boss` / `bg_round`; under 768 px the halves shrink to their content so a boss round's capsule clears the corners; the HUD waits hidden only while 协议启动！ shows and comes in as soon as it leaves — the plate drops in, the band opens to both sides, the frames slide out, the corners, the team column and the shop follow, ~1.2 s, order and timings [ASSUMED] —, `screens/game.js` hudIn; a capsule scene due meanwhile waits for it, so the round-1 回合开始 kettles and plate play over the visible bar (the maintainer's decision of 2026-10-21); never held behind a plugin window, none with reduced motion) with round/phase capsule (the kill counter reads 已解决 / the round's own enemies: a leak counts, a split child or summon is in neither number, §14; at each phase change the capsule plays a 2–3 s scene of the official hudPanel/trans_* sprites — kettles at 回合开始, the robot meeting the enemy at 作战 / 联防 — none with reduced motion or without the art pack, `ui/hud.js` capsuleFxKind)/LP (live during the own battle, §17.5)/timer/ready, and beside the latency a 观战席 capsule (eye + count, a roster with the host's ✕) while the room has spectators (GitHub #120); bond strip + popups; left team panel with LP/status/emote bubbles, click to watch (a boss round frames the viewer's pair in green, §15); bottom shop bar (level card, 3–5 chess cards — a slot the upgrade just opened is a bare frame until the next refresh, GitHub #332 —, item card, funds, refresh, freeze, collapse; 准备就绪 folds it and cancelling unfolds it, GitHub #138; picking up a piece on the own prep board — 部署干员 / 装备 / reposition, and a legal drop's direction wheel — folds it and zooms to the shop-collapsed prep camera for the interaction's duration, then restores the player's own fold state (the drag never writes it), GitHub #602); detail panel on click/hover (header with bonds, then 特质 — the operator's own effect — right under it, 特性, stats (live: the battle's own numbers / the start-of-battle ones in prep, §18.5), skill, module, equipped items, talents: §17.5); enemy preview drawer (next round enemies with counts, factions; its 本局信息 tab lists the briefing's disabled bonds and banned operators, §21.28); 机变 overlay (the official 悬赏决策 look, the event's video 9:59 – 10:16: the header 「name | description」 over the timing line, the player deciding or 当前轮到你决策 and the countdown at the right — the pick order is no list of its own but a ✓ (picked) / ••• (deciding) on the team panel's portraits, `choiceOverlay.js spMarks`; the official card: a charcoal card in a light frame, framed icon + name, the effect text — data `descRaw` — under it, the taker's round avatar on the top-right corner, a taken card flat grey; two taps — the armed card in a white frame with a ☑ 确认选择 strip, §18.2, §20.7; when a shared draft's pick comes round to the player, and as a solo draft opens (the maintainer's decision of 2026-10-22, decision 7 extended; [ASSUMED] for solo), the official 轮到你选 disc — effectChoose/* sprites, `ui/turnPopup.js` — pops over it for 1.2 s with the 轮到你 sound, after the round plate and the 机变阶段 banner when a draft opens on the player's turn (the wait restarts as each mounts: at most 2 s for the plate, 1.8 s for the banner; [ASSUMED] the order and the bounds), none without the art pack or with reduced motion); merge reward overlay (the promotion reward, or a special offer — 凯瑟琳's 定向投放 … — as item / chess cards under its source's label, with the count of offers queued behind it, §21.2); phase banners, and the official round plate at 回合开始 (`ui/matchPopups.js`, the `roundStartDialog` sprites: the robot · 回合 NN · 获得 +N, the income as m.private.funds rose since the phase before; a watcher — eliminated or a spectator seat — gets 观战中 under it and no 获得, GitHub #236; the 剩余 N 回合 strip from three rounds before the final assault; inside 回合开始's 2 s — in round 1 it comes in as 协议启动！ starts to leave, with the HUD's entry, never over the hidden top bar) and, for 联防, the same plate in orange with the official 联防 faces (`hudPanel/trans_coop4` / `trans_coop3`) and the banner's words; and, once their official art is in, 最终攻势 opens with the merged-LP plate and 隐秘核心 with 隐秘核心已解锁, and the run's end (击败了全部领袖！ / 未能击破隐秘核心 / 模拟中断) shows inside the server's pause before RESULT, never delaying it (`ui/bossPlates.js`); the round's result box at SETTLE (the official 「作战结束」 + 「完美作战！」 / 「生命值减少 −N」 for the viewer's own LP — the line of every period's recordings, §37.404 — after a 联防 the server's charge, `m.public.uniteResult.losses` — with the matching BATTLEOVER sound; none in the boss rounds or for a viewer not in the round; GitHub #235, PR #112); ticker (by broadcast priority, highest first; a leader-damage line plays only in its round and a player's newer one replaces the older, §21.10); toasts; the 协议已失效 dialog when the player's own LP runs out while the team plays on (the project's Modal over the official map, an original pixel face — no sprite exists —, 继续观战 / 离开模拟; `ui/downedPlate.js`); emote wheel; settings (volume, quality, show damage numbers, the optional ammo count)), **Result** (the official settlement flow in the official `settle/*` art, each sprite with a text / CSS fallback, `screens/settle.js`: a radar intro; 个人战报 — the viewer's own outcome (模拟完成 / 模拟中断), rounds, leader medals, the ten lineup slots, bonds, trophies and the level settlement against the official 60 cumulative 卫戍认证 levels (`config.rewards.milestones`) with 每日防卫目标 (`config.rewards.daily`), counted from this device's official records [ASSUMED]; 同盟 — a card per seat, the team's rounds, time and date, the 「非官方」 mark and the `result.tab` plugin slot, 数据详情 = the full report `screens/result.js ResultView` (victory/defeat, rounds, per-player lineup, stats, titles), back to room; a spectator opens on 同盟).
 
 In narrow desktop windows (width ≤ 900 px, height > 520 px), the hub's simulation descriptions wrap in full; both
 reserve at least two lines to keep the cards aligned ([ASSUMED] layout, §35.60). Phones keep the short descriptions
@@ -347,9 +460,12 @@ version check shows 版本数据校验失败 and 重试 (§35.112).
 **S.W.E.E.P. animation independence (§35.113).** The report, enemy codex, their detail panels and their Modal veils
 show content immediately, with no opacity entry animation. Paused or disabled animations must leave the report,
 its loading/error state, all tiles and newly selected details visible. Ready-data notifications keep the mounted
-report and detail nodes; an ordinary update must not restart entry effects. The decorative mist may drift without
-affecting content visibility; reduced motion stops it and the tile hover transitions. Other screens' entry effects
-are inventoried in §35.113; this fix changes only S.W.E.E.P.
+report and detail nodes; an ordinary update must not restart entry effects. Nothing in the report loops: the mist is
+still, because an endless transform animation kept the mist, the survey lines, the body and the right column on GPU
+layers of their own, and at a phone's pixel density those tiles outran the GPU tile memory (blank bands with a sharp
+edge). While the report is open the lobby under it is not drawn (`data-covered`, visibility only). Reduced motion
+stops the tile hover transitions. Other screens' entry effects are inventoried in §35.113; this fix changes only
+S.W.E.E.P.
 
 The room footer's version and difficulty pills share their height, padding, font size and radius, including the
 short-screen text rules. The version's Tooltip wrapper carries the footer height so the child's percentage height
@@ -372,6 +488,19 @@ not measurements of the official client.
 盟约栏支持「收起／展开盟约」（GitHub #142）：收起时隐藏完整列表并关闭由列表打开的浮层，让原图标区域的指针事件到达棋盘，只保留至少 44×44 CSS px 的恢复按钮。折叠状态在本局阶段变化、观看队友时保留；展开后仍按当前观看对象显示最新盟约。按钮支持 Enter / Space，聚焦按钮时 Space 不触发准备或暂停。
 
 A bond the mode never activates (标准: official `inactiveBondIdList`) reads 本局禁用 on shop / reward cards (struck through), detail chips and the popup — no 在场 count, no 当前效果 (§21.7); a strategy built around one carries a 本局禁用 tag and note in the strategy draft and stays selectable (bands.json `bondIds`, §21.26).
+
+Banned operators are shown under greyed bonds only (drawn or never activated). 规程 bans through the cores alone (§37.211: every core
+grey, whatever the add-ons), so in a co-op match nearly every lit add-on has banned members; the official briefing still marks no lit
+bond (recording BV1hmWL6fEmQ). `matchInfoModel` counts banned members for greyed bonds only (`perBond`): a lit disc in the briefing's
+rows is its plain name with no list beside it and no ring, the 本局禁用干员 groups are greyed bonds, and the in-game 本局信息 tab lists the
+greyed bonds with their counts. The flat banned list and the bond card (no banned members) are unchanged (§37.396).
+
+The 规程 briefing's solo core groups stay switchable through INFO_CHECK (§37.408, `MatchBondGroups({ choosing })`: the active
+group in the official teal box with its bar and ACTIVATED, the other one a switch over the whole group). Its map preview
+(`ui/stagePreview.js`, `ui/stageThumb.js`) draws the field the match's prep view draws: a 规程 stage's own player piece
+(`stagePreviewField` → `render/arenaView.js arenaField(stage, 'normal')`, with the scene piece — the only stage a pieces scene
+is drawn for), so the thumbnail is the real map from the prep camera and the cell drawing shows the road with the enemy pen
+beside it (`stagePreviewCrop`: rows 7–12, columns 0 to the pen's end), not the composed 19×21 stage (§37.410).
 
 The strategy draft enables skip only on the viewer's turn, with quota left and another unpicked player to pass to.
 The order list retains finished players for display; they do not keep the last player's skip button enabled.
@@ -430,6 +559,24 @@ world transforms, positions, normals and tangents must agree within an absolute 
 must cover the removed renderer's visibility (the same group or the always-visible base), so a lone hidden object
 and separately switched groups remain. Prefer non-collapsed lightmap UVs, then base visibility, then static baking,
 then the lower renderer id. Existing extracted scenes require re-extraction; mesh format version stays 1.
+
+规程 arena (DESIGN §37.266): a 规程 level is one 36×55 arena — four player blocks (`sub_01`, 7×20), the 联防 board
+(`sub_02`, 6×21) and two boss fields with their pens (`sub_03`, 13×21) — that the sim keeps composing into 盟约's 19×21
+stage (`tools/versions/layouts.mjs composeRegulationStage`). The build also writes the arena itself (`stages.json`
+`arena`, DATA §12; `regulationArena`), and extractor version 5 writes the three prefabs whole, one group each
+(`regulation_scenes.py`, scene.json `layout: 'pieces'`). The client draws the one piece a view shows
+(`render/arenaView.js arenaField`): the prep and normal cameras a player block (hand row 7, equipment row 8, the road
+rows 9–12 cols 0–10 — the sim's cells, tile for tile — and its preview pen **beside the road**, rows 8–12 cols 12–18),
+联防 the `sub_02` board (rows 8–13), the boss, hidden and Final Assault prep cameras a boss field (rows 0–12, its pen
+rows 7–11 cols 7–13). Outside the piece the grid is void; the arena devices standing on the piece move with it and keep
+the stats of the stage's device of the same key; `config.enemy_place_rect` becomes the piece's pen rect, so
+`render/pen.js` lays the preview out there and the pen camera fits it. `board3d/scene.js` draws only that piece's group,
+shifted to its rows; a pieces scene with the composed stage, or a stage that names a piece with an older cut scene, falls
+back to the procedural board. The view's field switches when the camera's kind does, except the pen detour: it keeps the originating
+normal or boss piece and its pen rectangle, including a stage refresh while the pen is open. Returning restores the
+remembered framing, side and shop state. **[ASSUMED]** seat s draws the
+block whose `ownerSeat` is s (the blocks are the same piece; the renderer passes no seat, so the first block); the key
+light is `sub_01`'s; the pen camera is fitted to the pen rect instead of the official `enemy_camera_param`.
 
 阻隔工事 (`trap_1105_accrate`, renderer `crate`; 0.3.1, GitHub #663, DESIGN §34.7): static prep crates and
 battle DeviceViews use the client's own 636-vertex / 344-triangle model and `TX_trap_1105_accrate`, extracted under
@@ -497,6 +644,22 @@ sliding, so a block — which freezes velocity — still turns it with the front
 
 ### Local preferences and recovery (§28.14, §28.18–20)
 
+Settings uses six categories: interface, audio, battle display, controls, appearance, and resources/feedback.
+The modal keeps a stable size while the navigation and content scroll independently; its 560 px height floor (and the
+760 px width) follow the interface-size factor and stay capped by the viewport. Up/Down and Home/End move
+between category tabs. Each opening starts at Interface with an empty search. Search matches the actual localized
+labels, explanations and English micro labels across all available controls, groups results by category, and lets
+players edit those same controls. Matching is literal, case-insensitive and NFKC-normalized; whitespace-separated
+words all have to match. Dynamic theme/plugin names and conditional FX availability update the index as rendered
+text changes. Empty conditional sections are excluded. Clicking a category clears search; clearing search returns
+to the previous category. Escape in a nonempty search field clears it before the next Escape closes the dialog.
+Category and search changes preserve mounted sections, including pending theme imports and diagnostics. Hidden
+shortcut editors release keyboard capture. Queries and categories last for this opening; saved preferences retain
+the existing settings store and localStorage keys.
+
+Setting labels and section captions share regular-weight typography. Language uses the standard label/control row;
+screen-fit, theme, shortcut, plugin and resource captions use the same plain heading layout with their actions.
+
 Room seat cards isolate their internal layers so remove-player / AI buttons remain below the top-bar settings
 dialog and its backdrop, including after entry animations finish (#888, [0.4.0](../history/0.4.0.md)).
 
@@ -548,25 +711,47 @@ their unscaled size, since the text floors and px paddings inside do not shrink 
 guards every floor. At 100 % no property is set: the page is the design itself.
 Overrides are local listening preferences, absent from room loadouts and their exports.
 
-干员调配's 卡片视图 (`screens/loadout.js` DeckView / DeckCard / TierMark / DeckBar, optional; PR #811, §35.18) persists
-`sp.pref.loadout.view` — `'list'` (the default, the aligned rows) or `'deck'` — in this browser only. The deck lays the
-干员调配 tab out after the event's 物资调配处: a group per tier scrolling sideways (two rows behind a tall tier marker),
-the 甄选干员 cards of the 自选编队 slots closing tiers 5 and 6 (they open that tab), a bottom bar jumping to a tier, and
-快速配置 — a column of the skills, the elite's modules or the 潜能 / 练度 selects beside every card, with the list rows'
-own handlers. A card's picture is an `OperatorImage` portrait (the owner's picture-only outfit, B6). A card opens the
-list's Detail in a drawer over the deck's left; on that tab Esc closes a popover, 快速配置, the drawer, then the
-overlay, and leaving the tab (干员持有, the 甄选干员 card, `openLoadout(…, tab)`) closes all three, so one Esc there
-closes the overlay. The tier marker is the official `shopLevelSprite/shop_level_tag_N` (data/assets.json) at its
-design size, a CSS marker (NO. and the numeral, no slogan of our own) its fallback; [ASSUMED] that the event screen
-draws this sprite (its name and look; activity_table `shopLevelDisplayDataDict` confirms one group per shop level).
-While the match's loadout is locked the bottom bar carries a 「本局已锁定 · 下一局生效」 chip — the top bar's note is cut
-short or hidden on narrow screens and gives way to the hints in 快速配置. The bar holds the tier at the deck's left edge
-as its own state (DeckBarLive), so a scroll across tiers redraws the bar, not the 112 cards. ⓘ opens 「卡片视图说明」,
-the remake's own tips (the official tutorial chapter keeps the name 调度手册). The opening 转场 is the card view's only
-(maintainer's decision, 2026-10-21): the list keeps its 200 ms `lo-in`, and its ≤1000 px roster / detail toggle replays
-nothing. [ASSUMED], with no screenshot or video of the event screen offline: the card frame and colours, the two-row
-flow, the bottom bar, the 快速配置 columns, the 转场 timings, and ONE combined 甄选干员 card per tier where the official
-data lists two DIY slots (`charChessDiySlotIdList`). Both views read and write the same loadout store, so the room and
+干员调配's 卡片视图 (`screens/loadout.js` DeckView / DeckCard / TierMark / BondMark / DeckIndex / GroupToggle / DeckChips /
+DeckConfirm; PR #811, §35.18; restored after the official 物资调配处 and made the DEFAULT in §37.400) reads
+`sp.pref.loadout.view` — `'deck'` or `'list'` (the aligned rows) — kept in this browser by the in-screen switch (筛选 →
+显示方式, or the end of the list's filter row); with nothing stored the view follows the 经典界面 setting: the cards, or
+the list under 经典界面 (changing that setting clears the stored choice). The layout follows the owner's recording of
+规程 (2026-11-30): the deck scrolls sideways in two rows, grouped by the official toggle at the top right — 按等阶 (a group
+per tier behind the official `shopLevelSprite/shop_level_tag_N`, its CSS marker without the art; the 甄选干员 cards of the
+自选编队 slots close tiers 5 and 6 and open that tab — in 规程 outside 经典界面 each saved pick is its own card in the official
+自选 frame and a tier's open slots one + card that opens the tier's official picker, §37.405) or 按盟约 (a group per bond, core first in `identifier` order as the
+S.W.E.E.P. 盟约报告, behind a panel with the bond's emblem; an operator stands in the group of each of its bonds); the
+choice is `sp.pref.loadout.group`. An index stands at the right from top to bottom: 收起 folds it to a tab
+(`sp.pref.loadout.indexFolded`), ALL clears the filter of the deck's order, an entry shows only its tier or bond (the
+store's `filters.tier` / `filters.bond`, so 筛选 shows the same), the open 自选 slots badge tiers 5 / 6. At the top left the
+official 返回 plate and two blocks after the official 选配助战 / 自选编队: 干员持有 (owned / all; the remake's stand-in list
+takes the place of the official support picks) and 自选编队 (filled / all), each opening its tab. A card is the official
+one: tier, the normal / elite levels in their pill (taller when 文字大小 needs it) and the 潜能 mark at its left; the
+`OperatorImage` portrait (the owner's picture-only outfit, B6) with its branch icon, the official bookmark when 已调整 and the
+equipped skill and module at its foot; stars, name and the teal bond discs under it; the skills at its right (up to three,
+the equipped one outlined and ticked, a tap equips it through the list rows' handler; the official empty slot after the
+last). Measures derive from `--card-h`, which `useCardSize` sets from the deck's height (two rows, at most 3.62rem — the
+recording's 362 px at 1920). A card opens `DeckDetail` in a drawer: the official white panel over the deck's left from the top of the overlay (the
+bar's two blocks step aside under it) — the 返回 plate, the name under its appellation, the tier, the class and branch
+icons, ONE 初始 / 精锐 toggle (the list's skill preview level; the card view opens on 精锐, §37.401) for the stats, the
+skills' numbers and the 特性 / 天赋, 攻击范围 and eight stats, then the 卫戍协议 / 技能 / 分支+ tabs (技能 first): the 卫戍协议
+trait, 特性 / 天赋 and the bonds with their effects, then the remake's 潜能与练度 / voice / 外观; the skills under the
+official 「技能在战斗遇敌时自动触发」; the modules under 「模组在局内晋级为精锐后生效」 — the list's own sections and handlers
+on a light palette scoped to the panel (the list keeps its Detail). The panel is `screens/loadoutSections.js DeckPanelView`, shared with the official
+自选编队 picker (§37.405), which also draws its NO INFO state (`DeckPanelEmpty`) and the deck hooks of `screens/deckScroll.js`. A card picked while its group still slides in is
+brought beside the drawer again once it lands. The official 确认 at the bottom right closes it (确认配置 closes 快速配置, now the elite's modules or the 潜能 / 练度 selects beside every card). On
+that tab Esc closes a popover, 快速配置, the drawer, then the overlay, and leaving the tab (干员持有, 自选编队, the 甄选干员 card,
+`openLoadout(…, tab)`) closes all three, so one Esc there closes the overlay. While the match's loadout is locked a
+「本局已锁定 · 下一局生效」 chip follows the two blocks — said once, not in a note, the sync chip or the drawer. Every official
+sprite (`btn_topmenu_back`, `diy_btn`, `assist_btn`, `toggle_bond` / `toggle_level`, `operator_preset`, `potential_bg`,
+`icon_equip_non`, `operator_diy`) is drawn through `Img` with a CSS fallback, so an install without the art pack requests
+nothing missing; the 返回 button itself draws nothing under `btn_topmenu_back` (the sprite has its own plate and shadow —
+a plate behind it showed twice, §37.409), only the fallback (`.lo-back__fallback`) is a dark plate. ⓘ opens 「卡片视图说明」, the remake's own tips (the official tutorial chapter keeps the name 调度手册).
+The opening 转场 is the card view's only (maintainer's decision, 2026-10-21): the list keeps its 200 ms `lo-in`, and its
+≤1000 px roster / detail toggle replays nothing. [ASSUMED]: sizes and colours eyeballed from the recording at 1920 × 1200,
+the bond marker's panel, that an index entry filters (ALL is the lit entry in the recording) rather than scrolls, that the
+bookmark marks 已调整, the 潜能 number beside its mark, the 转场 timings, and ONE combined 甄选干员 card per tier where the
+official data lists two DIY slots (`charChessDiySlotIdList`). Both views read and write the same loadout store, so the room and
 the server see nothing new. Normal / elite level indicators read each form's `status.phase` and `status.level`:
 `PromotionIcon` uses the official `elite/elite_0..2` sprites (missing art: `E0` / `E1` / `E2`), never a fixed two-bar
 glyph or a phase inferred from shop tier. The tier badge reserves the full square image height above these indicators,
@@ -599,6 +784,14 @@ welcome never reaches the store or flushes queued game actions. Nickname persist
 refused recovery can return to the previous identity and nickname. It does not identify players by name or IP.
 Without BroadcastChannel it refuses shared recovery. Server restart / expiry clears
 obsolete metadata on the next welcome. A spectator never registers a recoverable player seat.
+
+The title and match fullscreen control (`FullscreenButton`) uses the detected native Fullscreen API when the
+browser has it. On iOS/iPadOS without element fullscreen, the same button opens translated Safari Home Screen
+steps (Share → Add to Home Screen, including “Open as Web App” when that switch is shown). iPhone copy says to
+turn the phone sideways; iPad copy, including iPadOS desktop mode, is titled for iPad and does not say to turn
+a phone sideways. iOS Chrome and Firefox see the “open in Safari” step. An already standalone window without
+native fullscreen hides the control. Wake lock, the rotate hint and the `beforeinstallprompt` install button
+are unchanged. [ASSUMED] reusing the fullscreen control as the installation-guidance entry (issue #413).
 
 `manifest.json` enables browser installation. The maintainer's revised decision of 2026-10-10 is to
 **沿用 0.2.x 的薄荷绿城堡并精修**: `public/icons/app.svg` keeps the existing three-battlement rook, inset tower
@@ -792,12 +985,15 @@ hit target clear of the other controls.
 be `vanilla: true`, name the version expected, carry no plugins and no settings, and its composition must hash to the
 cs — the room's `room.state.content.cs` in a room, welcome's entry in the lobby), every data file it lists — only under
 `/data/versions/<slug>/`, no `..` — and its official-bounds snapshot under `/cs/<cs16>/`, each checked by size and
-SHA-256 of its bytes before it is decoded. `data.js` then shows the files (`setContent({ id: cs, values })`; a
-version's files take only the Chinese texts — `versionFiles`, the language folder is keyed by 第二期下半's ids — until
-M3), and `contentSet` says `{ cs, kind: 'version', version, status, loaded, total }`. The set on screen stays until the
+SHA-256 of its bytes before it is decoded. `data.js` then shows the files (`setContent({ id: cs, values, overlay, langs })`;
+a version's files never take the language folder's `data/i18n` — `versionFiles` — but may take the version's own
+`data/versions/<slug>/i18n/<lang>.json` listed on the version index under `i18n`; that index is served `no-cache` with an
+ETag (data files and bounds stay `immutable`) and is fetched with `cache: 'reload'` — including a background re-read when
+a kept set is shown again — because i18n is not part of `cs`; `setContent` runs again only when the `i18n` entry changed),
+and `contentSet` says `{ cs, kind: 'version', version, status, loaded, total }`. The set on screen stays until the
 next one is checked (lobby 第一期 → a room of 第二期上半 never shows 第二期下半 in between); a gameplay plugin room still
 starts from the server's files (its own path, `kind: 'plugins'`, unchanged). The last two checked version sets are kept
-(`VERSION_CACHE`): a lobby ⇄ room round trip downloads and checks nothing twice. `room.contentReady { cs }` is sent only
+(`VERSION_CACHE`): a lobby ⇄ room round trip reuses their data and bounds (the index alone is revalidated). `room.contentReady { cs }` is sent only
 for the room's own content (never from the lobby), again whenever this page's seat or spectator entry shows another
 state (a reconnect, a page returning to a kept set). A set that fails is said once per set (「版本数据未能通过校验…」),
 told `{ ok: false }`, and the page falls back to the server's files; the lobby chip offers 重试 (`retryContentSet`).
@@ -852,7 +1048,7 @@ lookups of the data (干员调配, 干员持有, `useGameData`,
 统计数据) key them by `data.contentId()` as well as the language, so an open one follows a version switch. A change of `room.version` toasts 「同盟已切换到「{version}」」 (never on entering
 a room) and closes a result of the old version still on screen (`main.js onRoomState`). When the room's version is not
 the lobby's, a banner says leaving restores it (a short screen gives the line up: the pill's tooltip says it). The plugin
-panel disables the gameplay switches in a version room (「改变玩法的插件只能在第二期下半使用」) and shows only a
+panel disables a gameplay switch whose manifest does not declare the room's version (the row says 「插件未声明支持当前游戏版本」; a missing `versions` list means 第二期下半 only) and shows only a
 `kind: 'plugins'` set's download state.
 
 **Settings by operator.** Chess ids are reused for other operators across versions (第一期下半's `chess_char_1_02_a` is
@@ -941,6 +1137,103 @@ m_bat_kazimierz2_2_loop, or a long own song — flushed every sound and then its
 null while a track loads. The own music replaces every `lobby`-key screen and, in this browser, a cosmetic plugin's
 `audio.bgm.lobby`; leaving the lobby screens, it is re-read from the stored file and decoded again on return when the
 battle's sounds have pushed it out.
+
+### 规程 lobby: the official screens (§37.397–§37.399, §37.402, §37.403)
+
+Outside 设置「经典界面」 (`classicUi`, default off, `true` only; the owner's 2026-11-30 requirement that the replaced screens
+stay selectable), a 规程 lobby (`seasonOf(version) === 'act3autochess'`) and a 规程 room wear the official screens of the
+owner's recordings of 2026-11-30. `screens/lobby.js` decides (`official = season === REGULATION && !classicUi`; room.js
+`officialProto`) and owns the state; `ui/regulationLobby.js` draws the pieces; `css/screens/lobby.css` (.reg-*, .rp-*) the look.
+- **Bottom right** (`RegulationEntries`): the 个人模拟 | 联合模拟 switch (a radio group, ←/→; remembered in
+  `sp.pref.lobby.simKind`, 联合模拟 at first) above the slabs — 极速模拟 + 独立模拟, or 同盟模拟 alone as the bright slab in
+  the right-hand place (独立模拟 / 同盟模拟 keep the `.mode-card` hooks). The official 搜寻队友 beside 同盟模拟 is left out by
+  the owner's decision of 2026-11-30 (§37.402: no player search here). 极速模拟 opens 请选择模拟难度 with the ladder's modes
+  outside 规程等级 (its one row; it never overwrites the remembered level), 独立模拟 with 规程等级 20 → 1 at
+  `ladderPick(levels, sp.pref.lobby.ladderMode, …)`, 同盟模拟 选择同盟方式 as before. The 干员调配 plate reads 物资调配处
+  there, and so does a 规程 room's top-bar button (`officialProto`, §37.402).
+- **请选择模拟难度** (`ProtocolSelect` with `official` → `RegulationProtocol`, the same props; the project's Modal): the title
+  with `ui/outer/mode_choice_icon`; the hologram (`RegHolo`): the official pieces of the event's 选择模拟协议 scene
+  (`ui/outer/<funny|normal|hard|abyss|training>_*`: ship, squares and glows, defenders, thorns, ID card, floor text, crosses) at
+  1.47× their pixel size in a 1300 × 800 view box, laid out after the recording [ASSUMED: positions, defender rows, thorn
+  counts], with a drawn grid, cable, scan lines and flicker; 极速模拟 wears 标准's set; without the local client the drawn
+  `ProtocolScene`. The list (`regRows`): a laddered solo's 规程等级 by `sortId` descending, then its other modes; a co-op
+  room's offered difficulties 终极 → 标准 (the room's pill) (入门协议, `mode_training_2`, LOCAL and out of scope, has no row). Each row a radio
+  (one tab stop, ↑/↓/Home/End choose, the chosen row focused when the dialog opens) with its drawn glyph (`RegModeGlyph`:
+  the official `modeIcon/*` are 21–35 px), the crosshair pair, the name and code in the mode's colour; the chosen row a
+  banner with 「当前选择」, the rows above it grey (the recording), a strip per row at the right edge; `RegListFocus` centres
+  the chosen row on open and on every choice (the list's half-height spacers). The bottom bar shows only this remake's
+  facts — rounds and 隐秘核心, the battlefields, the mode text, the bonds it leaves out — never the official 认证获取效率 /
+  模拟强度 / 奖杯获取效率; the start plate (`confirm_btn_bg` past its right edge) reads 开始模拟 or the room's 确认,
+  the other doctors get 由创建者选择. Alphabetic scripts get smaller names (`data-script`); short screens 1.5rem rows, one
+  line of facts and capped text.
+- **成就统计** (`AchievementDialog`): in 规程's season the official dark red banner with `bg_season_on` faint behind it and the
+  `common_title` lockup (its name as text without the art); every block below unchanged. Both looks.
+- **协议数据库** (§37.403; `screens/protocolDb.js` draws it, `ui/protocolDb.js` holds the contents and the pure helpers,
+  `css/screens/protocol-db.css` the look): the yellow plate under the 成就统计 card (`ProtocolDbPlate`: the sawtooth plate,
+  `entry_anim_season_logo` in black with its glow cut off, PROTOCOL DATABASE; on screens ≤ 520 px tall a plate of the right
+  column, as 成就统计's) opens a Modal after the recording: a panel over the blurred lobby, the `common_title` lockup on
+  `bg_season_on` at the top left, tabs under it, the article at the right, × on the corner and the 卫戍百科 | 更新日志
+  capsule on the bottom edge (tab lists, ↑/↓ and ←/→ with Home/End; `sp.pref.pdb.view` / `pdb.tab` remembered). The
+  window names its own teal (the 规程 lobby repaints the theme's mint red). 卫戍百科's four tabs (基础规则 / 模拟细则 /
+  战斗细则 / 协议规则) are the official page's text, transcribed word for word from the recording (the official page is a web
+  view, `act_auto_chess_web_state`, with no text in the client or the tables), its highlights as the game's own
+  `<@autochess.dgreen>` markup; each section shows the matching 玩法说明 page (stretched back to 16:9) [ASSUMED: the mapping —
+  the official page shows re-drawn crops], none where the official picture is not among the nineteen. 更新日志: a timeline of
+  首页 (the lobby's ground in a frame with the logo, wordmark and lockup) and the version's entries (`UPDATE_LOG`: 序列Ⅰ has
+  协议开放 2026.11.8); an entry's sections (盟约调整 / 策略调整 / 敌人调整) each a 新增 / 轮替 table and groups of cards —
+  bonds with their members tier I first, 激活所需人数 and the plain `desc` lines; strategies with their `desc` lines and
+  初始生命值 only where it changed; leaders with their handbook abilities (隐秘核心 a heading line); the new 战术特训敌人 — from
+  the version's own data (the official log words strategies more vaguely [ASSUMED: the data's wording]); 快速前往 lists the
+  sections and groups to jump to [ASSUMED: never opened in the recording], ↑ goes back to the top. The lists are checked
+  against 第二期下半's and 规程's data by the unit test (new / gone / changed, the 初始生命值 flags).
+- **Every 盟约 version** (§37.406, the owner's request of 2026-11-30): a 协议数据库 tile under the 成就统计 card in the hub's
+  own style (`HubTile`, `data-testid="db-tile"`; on short screens `ProtocolDbPlate` `compact` `look="covenant"`, the white
+  plate with a book in the glyph square) and the bottom-left 更换主题. The window there wears 盟约's title (the lobby's
+  emblem, 卫戍协议：盟约 and the version) on a teal glow (`data-family="covenant"`) and shows 卫戍百科 alone — the official
+  page without its 规程-only blocks (`wikiBlocks(tab, 'covenant')`: 规程等级 and its cross-level unlocks, the two core groups
+  and the coreless rule, 序列 and its periods, 个人模拟 / 极速模拟, the 自选编队 rules, 关键目标) and with 盟约's draw line
+  (the briefing legend's 阵容不完整 rule) [ASSUMED: the selection]; no 盟约 version has an update log, so no switch.
+With `classicUi` on, the 规程 lobby keeps the classic cards, 选择模拟协议 with its numbered cells (also in a 规程 room) and
+干员调配, and no lobby (规程 or 盟约) has 协议数据库 or 更换主题 (the top bar's 玩法说明 stays in both looks); switching the
+setting writes `sp.pref.loadout.view` null so 干员调配 opens on the setting's default view.
+Tests: `test/ui/regulation-lobby.test.js`, `test/ui/protocol-db.test.js`, `gameLogic.test.js` (`classicUi`),
+`lobby-hub.e2e.test.js` (规程 desktop, two phones, 经典界面, 协议数据库 on a desktop and a phone).
+
+### 规程 theme screen 「更换主题」 (§37.404)
+
+`screens/themeScreen.js` — a full-screen overlay (`ThemeScreenHost` in main.js, `css/screens/theme.css`; the pure pieces in
+`ui/themeScreenModel.js`), after the owner's recording of 2026-11-30 (video 1, 3:25–4:44). It opens from the lobby's
+bottom-left 更换主题 (`ThemeEntry`: 规程 and every 盟约 version outside 经典界面, §37.406) and from 设置 → 界面主题's 更换主题
+(the dialog closes first; its cards, import and delete stay); a route change closes it, the back plate and Esc leave a
+sub-view first. Under the list, 导入主题包 (ours, §37.407): a `.zip` imported as 设置 → 界面主题 imports it
+(`uiTheme.js importThemeZip`: this device only, in use at once), then chosen in the list; the bar says 已导入主题「…」 or
+why not (`ui/themeImport.js packFailText`). The paid official 可露希尔 theme stays out of the repository and the packages:
+it is such a pack, imported by its owner.
+- **Browse:** the chosen theme's preview (the pack's preview.webp, the official `skin_pre_*`; the built-in look shows
+  ac_n_initial's art, a named plate without the local art [ASSUMED]); down the right `themeEntries` over `themeCards()` — the
+  built-in look, the installed official packs, this browser's imports — under 更新时间, newest first or the exact reverse
+  (`sortThemes` [ASSUMED]), a radio group with ↑/↓/Home/End; the white select frame and the official applied mark; the bar's
+  name and description, 卫戍语音 (a theme with voice lines), 效果预览 and 设置主题 / 已设置 (`uiTheme.js applyThemeChoice`,
+  which 设置 → 界面主题's 使用 calls too).
+- **效果预览:** the official board (`variant_skin_effect_preview_map`) and the effects the pack has (`packEffects`: a banner needs
+  its prefab and its controller clip, 最终攻势 the top bar's hud_boss, the badges an avatar prefab — the theme's own, else
+  ac_n_initial's, as in a match), in skinEffectPreviewDict's order with its icons. A tap plays the effect's scene
+  (`EFFECT_SCENES`, the pack's effect_preview_config) with the match's own components and the pack's own clips: `RegHudBand`
+  in the scene's settled state, `RoundPopup` on the round_start, `RegRoundResult`, `RegHelpBattle`, `RegYourTurn` with
+  `RegCountdown`, the avatar badges, and the goal plate `RegGameStart` (`banner/game_start`, drawn nowhere else: a match keeps
+  its 协议启动！). The stage's `contain: layout paint` keeps the banners' fixed `.mpop` on the board. 设置「主题动画」 off and
+  reduced motion draw them still, as in a match. The built-in look plays ac_n_initial's pack [ASSUMED: the official default
+  theme; a match keeps the hand-made bar and plates]; a custom pack shows its banner pictures (`bannerEffects`); one with
+  none says so. An official pack with `sprites/special_desc_trap.webp` (可露希尔's: the theme bundle's
+  `arts/effectpreview` picture of its shop trap `trap_2000_acclsr`, a 3D model that is not extracted) has it on the board
+  through every effect at the official `img_special_desc_trap_temp` place (`PREVIEW_TRAP_BOX`, fractions of the
+  973 × 522 board), above the board and under the HUD, the avatars and the banners.
+- **卫戍语音:** the theme's background art (a custom pack's preview) and its lines in the official trigger order with the
+  official titles (`voiceRows`: one title per trigger, numbered when a title has several lines), each played at the 干员语音
+  volume by `uiTheme.js playThemeVoiceLine` (another tap or line stops it). The official 语音已设置 is left out: the voice
+  belongs to the theme here [ASSUMED].
+Sizes are the recording's (1 px = .01rem at 1920 wide); short screens keep 44 px taps and capped text [ASSUMED: sizes, colours,
+the backdrop]. Tests: `test/ui/theme-screen.test.js`, `test/ui/theme-screen.e2e.test.js`.
 
 ### Deploy animation replays (§31.8)
 
@@ -1114,7 +1407,9 @@ arrow controls. Watched owners, harmony counts, morph members and disabled bonds
 The strip's .08rem clip padding has matching negative margins to preserve the discs' and names' original height.
 Prep and Final Assault prep reserve the arrows' 44 px floor and any taller measured bounds (including native scrollbars),
 relative to the field host and safe-area insets. The minimum band remains while collapsed; desktop keeps the official
-camera and original 2.16rem band when the strip already fits (§35.110).
+camera and the 1.98rem band (2.16rem before PR #923's card layout) when the strip already fits (§35.110).
+
+从局内顶部盟约列表打开的盟约卡片左右居中，成员区每行显示 7 个方形干员头像；卡片宽度容纳这 7 个头像、间距和内边距，窄屏时限制在屏幕内。点击卡片外部关闭，点击盟约图标仍按原有切换逻辑处理。
 
 Outside presses dismiss match detail cards, bond popups and the selected-piece underframe (PR #792, §35.93).
 The detail card and bond popup retain selection while used, so pointerdown cannot move a card before its click.
@@ -1174,6 +1469,47 @@ pending frame. The HUD, Ready reason and row label use private `stashCount`, wit
 the stash itself is not drawn. Boss prep retains the same bench transform (row 8 → boss row 1, mirrored on the right).
 Covenant rendering and controls retain the mixed hand and visible temporary row.
 
+顶部盟约卡片左右外侧提供切换箭头，按顶部列表的显示顺序循环浏览上一／下一个盟约；只有一个盟约时不显示箭头。点击箭头保持卡片打开，继续显示当前观看对象的盟约。
+
+盟约卡片标题参照维护者提供的官方截图：左侧为盟约图标、名称，下方显示人数、激活勾选及阶段标签；右上角独立显示层数，背景使用统一的青绿色 `bondDetail/active_stack_deco` 装饰图标。这些截图是规程的卡片（PR #923；带阶段标签的只有规程，盟约各期的卡片没有阶段标签，见下文）。人数分母由 `gameLogic` `bondCountCap` 给出，各版本都是第一档人数；盟约栏圆盘的鼠标提示和干员详情卡的盟约条目用同一个分母，三处一致（后两处没有官方对照，跟着卡片）。盟约各期按官方录像，激活后显示勾选，例如维多利亚 7 人为「7/3 ☑」、投资人 4 人为「4/3」、调和「1/1」，卡片上没有阶段标签（§37.342：BV1yyC9BPEXV 1600 s、BV1eaUVBUEkB p1 72 / 80 s、BV1X6wRzhEVU 540 s、BV1QEwhztELV 40 s；第二期下半没有找到卡片画面，按其余三期推断，[ASSUMED]）。规程同样是第一档人数：PR #923 评论里那张官服规程截图（第 11 回合）的不屈卡片是 3 人「3/2 ☑ 阶段Ⅱ」，不屈门槛为 [2,3]，3 人已满档，以前按下一门槛（满阶显示最高门槛）显示「3/3」（§37.342 复审后的修正）。未激活时第一档就是下一门槛，显示不变。人数的样式也按这两张官方画面（盟约 BV1yyC9BPEXV 1600 s「7/3」，规程 PR #923 第 11 回合截图「3/2」）：激活时人数用强调色，和人形图标、勾选框同色（本作两种版本的卡片都是 `--mint-400`），「/第一档」浅灰（`--text-md`），两部分字号相同、粗细相同，中间不留空（`bpop__tally`；粗细按模糊画面估为粗体，[ASSUMED]）。未激活的红底人数没有官方画面，保持白色粗体人数和小号「/N」。卡片左上角的圆盘激活后在两种版本都画按第一档人数分段的 `N_N`：同一张规程截图里打开的不屈卡片（门槛 [2,3]，3 人）圆盘是两段的 `2_2`，而盟约栏里的不屈圆盘是整圈（见下文激活外环一段）。调和、整备区计数、禁用和不显示层数的提示保留。
+
+盟约卡片不提供右上角关闭按钮，沿用点击卡片外部关闭；移除单独的「当前效果」区块，保留盟约效果说明。标题中的「阶段Ⅰ／Ⅱ／Ⅲ……」与顶部盟约栏圆盘上方的罗马数字相同（`gameLogic` `bondStage`，§37.341）。规程按当前生效效果的官方阶段表（`phaseType` / `phaseCounts`）计算：人数型（`PEOPLE_COUNT`）取激活阶数（tier），助力的高档也就沿用服务器「名字或精锐状态不同」的算法（官方阶段等级是否这样算未定，录像里没有助力的圆盘，[ASSUMED]）；层数型（`STACK_COUNT`：迅捷、灵巧、突袭、投资人、奇迹、远见）数层数达到了几个表项，临时层数也算（[ASSUMED]）；无阶段型（`NONE`：调和、协防干员、独行）为 0。阶段为 0 时（例如远见不足 80 层）不显示阶段标签，只显示激活勾选。盟约各期没有阶段：官方录像里盟约卡片没有阶段标签，阶段一律为 0（`gameLogic` `bondPhased`：版本配置 `config.version.family` 为 `regulation` 才画阶段；§37.342）。规程里没有阶段表的插件盟约取激活阶数（[ASSUMED]），盟约各期的插件盟约同样没有阶段。未激活及本局禁用分别显示对应状态。
+
+禁用圆盘的内盘与外环一起灰显；相机避让常量与 CSS 顶部位置保持一致（#923）。
+
+未激活盟约的人数和「尚未激活」状态合并显示在 `bondDetail/bond_inactive_bg` 红色背景上；已激活时显示勾选和当前阶段。
+
+临时层数的显示按维护者提供的官方机制：卡片内普通层数下方，以金黄色显示「+临时层数」；卡片外顶部盟约栏在有临时层数时，以金色显示普通与临时层数的合计。本人战斗结束后保留临时加值，联防原样继承且不再叠加，下一次进入休整期转换后恢复白色普通层数。临时显示数据与普通层数分别传递，按盟约所属玩家读取，不能叠层的盟约继续隐藏数字。
+
+盟约卡片的标题、层数与右上角背景固定，下方描述和干员头像共用独立的纵向滚动区，滚动时不移动顶部内容。
+
+盟约卡片的成员头像列表隐藏本局禁用的干员（包括禁用自选干员），仅过滤卡片展示，不改变禁用规则、成员数据或其他界面的显示。
+
+盟约卡片的干员头像使用 `ui/gameComponents.js` 中的通用 `SquareOperatorThumb` 方形组件，不切角；通用 `UnitThumb` 及其在开局信息、统计和其他界面的样式保持原样。
+
+局内顶部盟约栏移除人数角标；规程的圆形正上方按阶段显示罗马数字Ⅰ／Ⅱ／Ⅲ（官方阶段等级，见上文盟约卡片的「阶段」标签；战斗中按实时层数计算，层数越过表项时数字随之变化）；未激活或阶段为 0 时不显示。盟约各期的圆形上方不画数字：四期 31 段官方录像里约 200 个圆盘，激活与否、哪一档、多少层都没有数字（例如 BV1yyC9BPEXV 1600 s 维多利亚 7 人 155 层，BV1gLUGBrEv2 p1 728 → 729 s 迅捷越过 40 层；§37.342）。阶段素材使用 `hudBondItem/bond_level_3`，Ⅰ和Ⅱ按原像素列裁出，层数仍显示在圆形内。数字压在整圈外环的上沿；盟约栏每格顶部的 .18rem 留白几乎被整圈素材的光晕占满（素材比圆盘每边大出 .147rem），所以盟约各期去掉数字后不留空隙，圆盘也不用移动。干员详情卡盟约条目的提示文字（「已激活 N 阶」）用同一个阶段，阶段为 0 时只写「已激活」（盟约各期总是如此）；条目上的小圆点仍表示人数门槛。
+
+顶部盟约栏的圆形底板和外环使用原版 `bondBoardIcon` 素材：已激活的盟约在每一档都画全亮的一圈外环和点亮的中央盘，规程用没有缺口的 `1_1`，盟约各期用按第一档人数分段的 `N_N`（维多利亚 `3_3`、迅捷 `2_2`、调和和独行 `1_1`）；未激活时按「已有人数／最低激活人数」显示分段进度 `N_k`，零人时保留分段但全部灰显；本局禁用仍使用 `1_0`（`components.js` `bondFrame`，版本由 `gameLogic` `bondPhased` 判断）。盟约卡片左上角的圆盘激活后在两种版本都用 `N_N`（规程也是，见下文激活外环一段）。不再叠加 CSS／SVG 绘制的底板和外环。
+
+局内盟约栏和卡片的专属样式集中在 `public/css/screens/bond.css`；`BondDisc` 的基础及新版样式也统一在此文件，方形头像样式保留在共享样式表，混合 HUD 的布局与隐藏状态规则仍由 game 样式表管理。
+
+所有 `BondDisc` 统一使用原版底板／外环素材及放大的内盘（同一张素材，内盘取它的中心放大），包括开局信息确认、本局信息弹窗、本局禁用干员分组、顶部盟约栏（含套用官方主题时的 `.gm__bonds--pf`）、盟约卡片左上角和 UI Kit；内部标志大小独立，悬停不再放大。
+
+已激活（且未禁用）的盟约圆盘在每一档都画全亮的一圈外环和点亮的中央盘，圆盘本身不表示档位。规程用 `bondBoardIcon/1_1`（没有缺口的整圈，§37.340，维护者 2026-11-22）：依据是官服规程截图（PR #923 评论里的第 11 回合），盟约栏里灵巧Ⅱ、精准Ⅰ、不屈Ⅱ、绝技Ⅰ的中央盘和外环完全相同，外环都是完整的一圈；圆盘上方的罗马数字和盟约卡片的「阶段」标签是官方阶段等级（§37.341，见上文），不一定等于档位：激活的调和、协防干员、独行和不足 80 层的远见都不显示，1 档的迅捷满 40 层显示Ⅱ（灵巧只有一个人数门槛，截图里它的Ⅱ来自层数，满 40 层）。盟约各期用 `N_N`，N 是该盟约的第一档人数（`thresholds[0]`，最多 4），每一档都一样：官方录像里维多利亚 7 人（已过第二档 6 人）仍是三段的整圈，迅捷、奇迹是两段，调和是一圈；上方没有数字（§37.342，四期录像，例如 BV1yyC9BPEXV 1600 s、BV1X6wRzhEVU 840 s、BV1Wrw2zZE1x 850 / 950 / 1165 s）。§37.340 曾按维护者的决定让盟约各期也画 `1_1`（当时没有盟约录像），已由录像取代。盟约卡片左上角的圆盘不同：同一张规程截图里打开的不屈卡片（门槛 [2,3]，3 人，已激活）圆盘是两段的 `2_2`（正上方和正下方各一个缺口），所以卡片圆盘激活后在规程也按第一档人数画 `N_N`（限在 1–4，`[1]` 为 `1_1`），和盟约各期一样（`bondFrame` / `BondDisc` 的 `split`，卡片传 true；§37.342 复审后的修正）；盟约各期的卡片圆盘本来就是 `N_N`（BV1yyC9BPEXV 1600 s 维多利亚卡片三段）。卡片里未激活和本局禁用的圆盘照旧画进度 `N_k` 和 `1_0`（截图里没有这两种卡片）。分段外环只表示未激活时的人数进度，这时中央盘是灰的；只有人数已达到最低激活人数却未激活时例外，画全亮的 `N_N`（中央盘点亮，按 77 单位的尺寸，[ASSUMED]：很少见，官方截图里没有这种情况）。开局信息确认、本局信息和本局禁用干员分组里还没有达到任何档位，那里的圆盘不带档位（`data-tier`）；未禁用的圆盘按本版本的激活外环画（规程 `1_1`，盟约各期按第一档人数的 `N_N`，不跟卡片圆盘；盟约各期的开局信息确认没有录像核对，[ASSUMED]）。盟约版本套用规程主题（`.gm__bonds--pf`）时外环同样按盟约各期的规则画（[ASSUMED]：主题换外观，不换版本的规则）。PR #994（§37.336）曾让外环按档位分段、只点亮中央盘，已由此取代。“阵容不完整”角标绝对定位在圆盘右上方，不参与内部网格排版。
+
+盟约栏、同盟盟约速查及其卡片的 ‹ › 共用 `stripBondList` 的显示资格：`noStack` 盟约的内部层数不显示，不能单独使零人且未激活的盟约留在栏内；仍有成员或已激活时显示。可叠层盟约仍可因已有层数保留。
+
+规程的 `noStack` 盟约显示激活状态且没有层数；零人且未激活时，服务端不会因过时的内部计数保留其条目。盟约各期仍保留内部层数，界面按上文的共同筛选隐藏无成员图标。
+参见 [noStack 层数规则修正](../research/no-hidden-bond-layers-20261125.md)。
+
+`components.css` 不再包含旧版 `BondDisc` 的 SVG 圆环、渐变底板及悬停缩放规则；各页面继续按自身布局设置圆形尺寸和名称字号。
+
+盟约卡片内，在场普通干员显示绿色边框，在场精锐干员保留金色边框及在场光晕；所有不在场干员统一使用原版 `bondChar/avatar_border` 灰色边框，不影响通用头像组件的其他使用处。
+
+`BondGlyph`、干员详情盟约标签 `.dbond`、本局信息标签 `.ibond` 及详情卡盟约计时行的专属样式统一在 `bond.css`；与头像等组件共用的网格约束仍保留在共享样式表。
+
+盟约卡片切换箭头与侧边预留的像素尺寸接入 `--sp-ui`，箭头保留 32px 点击下限；方形头像缺图文字和替补标记接入 `--t`。盟约栏的测量回退和测试面板边界同步当前顶部位置与阶段文字占位，仍优先使用实际 DOM 测量。
+
 The centralized voice picker shows one operator per table row: name, independent checkboxes for available dubs, and a preview button. Column headers remain visible while scrolling; narrow screens can scroll horizontally.
 
 下载资源管理 is the single title-screen entry for voice download selection (first and initially active), download, local import and completeness checking. Opening the manager or a section starts no transfer; downloading needs its explicit action. Switching sections unmounts the old panel and pauses downloads or cancels imports without deleting stored bytes. The common dialog owns closing and focus trapping.
@@ -1194,3 +1530,39 @@ capacity. Icons retain their existing size; rows have at most three items, centr
 four uses 2+2, five 3+2, six 3+3, with additional rows when needed. The bottom edge remains fixed and extra rows grow
 upward. Progress text clears the bottom row even at minimum icon size. [ASSUMED, presentation] This balanced layout
 is a remake UI choice, not a claim about official-game spacing. No equipment capacity or simulation rule changes.
+
+
+### MapEffect 与有限粒子的独立生命周期
+
+官方客户端 `battle/prefabs/effects/map.ab` 的 `map_promote_01` 根为 MapEffect；四片静态 Quad 使用 `map_promote_04` 滚动材质，`_MainUSpeed=0.5`。附带的非循环粒子系统持续 2 秒，粒子渲染器禁用，并不代表静态网格应在两秒后消失。
+
+原 compileEffect 不识别 MapEffect，播放完有限粒子后回收整个实例。现在识别启用的 MapEffect，由地图持有至 stop／kill／clear；粒子照常结束，材质时间连续，不反复重播或按 effect ID 特判。保留结束延迟、最大时长、销毁、池复用和普通特效完成规则。
+
+本 PR 仅修复通用播放器，不新增地图地块声明或第二套地形特效管理器，不复制本服 TerrainFx，也不与主线 syncGrassFx 重复播放。源石／沼泽等新地形接入属于后续地图系列；开发特效查看器可用真实 map_promote_01 独立复现和截图。
+
+这是客户端字段确定的生命周期语义，不改变 shader、深度或模拟规则，不提交提取出的游戏资源。
+
+临时层显示统一读取 Battle 临时账本的 detached snapshot，经 InPageSimHost／Worker／runner 传递，包含 Boss 新增和联防继承的临时层。
+卡片保留普通层数与金色 `+N`，顶部条显示金色合计。只展示当前战场所属玩家的临时值，本人战斗结束和 SETTLE 保留，下一次进入休整期才清除；切换战场时读取对应玩家的池；
+有临时值时普通基数取该场战斗的普通副本，避免较新的结算视图把已转换收益重复加入合计。
+
+
+### Map-owned terrain effects and depth
+
+Regulation's concealment, active Originium and mire glyphs use the Tile `_effect` prefabs from the official
+`battle/prefabs/[uc]tiles.ab`: `mapeff_079_dikuai_01`, `map_promote_01`, `mapeff_mud_ground_01`. A separate
+OfficialFx instance holds these map loops, so battle clear/finish does not remove them. Their original ZTest is
+preserved; a heightfield of the current drawn board cells supplies the independent effect canvas with tile-top
+and wall depth, including the bench in front of MAP09's lowest concealment tile. Hidden cells contribute zero.
+The depth geometry is reused until stage, view/area or tier changes. A missing or pending effect keeps its fallback;
+quality/mode changes and view teardown cancel outstanding handles. No extra dash/teleport particles are invented.
+Fresh pieces export `tileDepthHeights` per group from MapSettings.highlandHeight for wall and bench occlusion.
+Re-extract scenes to get that optional metadata; older packs keep the existing board-height approximation. This is
+not an exact reconstruction of decorative meshes and does not change unit positions, simulation or battle ownership.
+
+### Regulation Ready with overflow
+
+The button and shortcut permit Ready with pending overflow after a confirmation that temporary operators/equipment
+will be destroyed on battle entry; summons return next prep. Funds and unused-command reminders share the same
+dialog. Muting the command reminder never suppresses the overflow warning. Source: official multiplayer Ultimate
+screenshots supplied 2026-11-27.

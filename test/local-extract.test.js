@@ -27,33 +27,6 @@ function py(code) {
 }
 
 describe('extract.py helpers (no UnityPy needed)', { skip: !PY && 'no python3' }, () => {
-  test('规程 water sheets become one quad and low ground outside a piece is kept', () => {
-    const out = py(`import regulation_scenes as r
-quads = [(1, -3.73, 16.52, -8.50, 4.97), (2, -0.57, 19.67, -8.81, 4.65), (3, 0.46, 20.70, -0.60, 12.86)]
-outside = r.place_floor_triangle(3, [9.8, 10.2, 10.0], [-4.2, -4.2, -3.8], [-1, -1, -1])
-dune = r.place_floor_triangle(3, [9.8, 10.2, 10.0], [-4.2, -4.2, -3.8], [1, 1, 1])
-strict = r.place_triangle(1, [3.8, 4.2, 4.0], [-0.2, -0.2, 0.2])
-print(json.dumps({
-  'water': r.water_sheet_quads(quads),
-  'same': r.place_floor_triangle(1, [3.8, 4.2, 4.0], [-0.2, -0.2, 0.2], [-1, -1, -1]) == tuple(strict),
-  'outside': outside, 'dune': dune,
-  'decal': r._is_water_sheet('platform_water', 'Torappu/Scene/DynamicWaterTile', 20, 0),
-  'sheet': r._is_water_sheet('MT_AutochessSand_water', '', 20, 0),
-  'tess': r._is_water_sheet('MT_church_tower_water', 'Torappu/Scene/StylizedWater', 20, 0, 95),
-  'river': r._is_water_surface('MT_church_tower_water', 'Torappu/Scene/StylizedWater'),
-  'bg': r._is_background_sheet('lit', 20, 30),
-}))`);
-    assert.deepEqual(out.water, [[-3.73, -1.5, 20.7, 19.86]]);
-    assert.equal(out.same, true);
-    assert.deepEqual(out.outside, [0, '']);
-    assert.equal(out.dune, null);
-    assert.equal(out.decal, false);
-    assert.equal(out.sheet, true);
-    assert.equal(out.tess, false);
-    assert.equal(out.river, true);
-    assert.equal(out.bg, true);
-  });
-
   test('Windows hot updates select installed current bundles, retain base dependencies and exclude stale copies', () => {
     const out = py(`
 import tempfile
@@ -366,6 +339,89 @@ print(json.dumps({'code': code, 'paths': {k: v['path'] for k, v in g.items()}, '
       assert.deepEqual(out.relisted, { autochess_home_1: 'lossless', autochess_shop_2: 'lossless', autochess_handbook_9: null });
       assert.ok(out.same, 'lossless: the same pixels, alpha included');
     });
+
+  test('cursor client_data is case-insensitive, and a different cursor layout or unreadable bundle is a skip', () => {
+    const out = py(`
+import cursor
+from pathlib import Path
+import types
+official = Path('Install') / 'Arknights_Data' / 'StreamingAssets' / 'AB' / 'Windows'
+folded = Path('Install') / 'Arknights_Data' / 'streamingassets' / 'ab' / 'windows'
+short = Path('AB') / 'Windows'
+other = Path('Install') / 'Arknights_Data' / 'StreamingAssets' / 'AB' / 'Android'
+logs = []
+unity = types.ModuleType('UnityPy')
+unity.load = lambda path: (_ for _ in ()).throw(AssertionError('load should not run'))
+sys.modules['UnityPy'] = unity
+sys.modules['aklz4'] = types.ModuleType('aklz4')
+pil = types.ModuleType('PIL')
+pil.Image = object()
+sys.modules['PIL'] = pil
+src = Path('pc.bin')
+env = types.SimpleNamespace(objects=[])
+real_find = cursor.find_prefab
+cursor.find_prefab = lambda root, unity, log=None: (src, env)
+n = cursor.export(Path('.'), Path('.'), {}, logs.append)
+cursor.find_prefab = real_find
+import tempfile
+boom = types.SimpleNamespace(load=lambda path: (_ for _ in ()).throw(RuntimeError('bad bundle')))
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    anon = root / 'PersistentData' / 'Bundles' / 'anon'
+    anon.mkdir(parents=True)
+    (anon / 'x.bin').write_bytes(b'x')
+    (root / 'StreamingAssets' / 'AB' / 'Windows' / 'anon').mkdir(parents=True)
+    found = real_find(root, boom, logs.append)
+hit = cursor.client_data(official)
+print(json.dumps({
+  'official': hit is not None and hit.name == 'Arknights_Data' and hit == official.resolve().parents[2],
+  'folded': cursor.client_data(folded) is not None and cursor.client_data(folded).name == 'Arknights_Data',
+  'short': cursor.client_data(short) is None,
+  'other': cursor.client_data(other) is None,
+  'n': n,
+  'layout': any('expected PC cursor layout' in line for line in logs),
+  'bundleSkip': any(line.startswith('skip PC cursor bundle ') and 'RuntimeError' in line and 'bad bundle' in line for line in logs),
+  'traceback': any('Traceback' in line for line in logs),
+  'found': found == (None, None),
+}))`);
+    assert.equal(out.official, true);
+    assert.equal(out.folded, true);
+    assert.equal(out.short, true);
+    assert.equal(out.other, true);
+    assert.equal(out.n, 0);
+    assert.equal(out.layout, true);
+    assert.equal(out.bundleSkip, true);
+    assert.equal(out.traceback, false);
+    assert.equal(out.found, true);
+  });
+
+  test('face_switcher: a missing client or an unreadable bundle is a message, not a traceback', () => {
+    const missing = spawnSync(PY, ['-B', path.join(TOOL, 'face_switcher.py'), '--game', 'no-such-client'], { encoding: 'utf8', env: ENV });
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /face_switcher: no local client found/);
+    assert.doesNotMatch(`${missing.stdout}${missing.stderr}`, /Traceback/);
+    const bad = spawnSync(PY, ['-B', '-c', `
+import sys, types, tempfile
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(TOOL)})
+unity = types.ModuleType('UnityPy')
+unity.load = lambda path: (_ for _ in ()).throw(RuntimeError('not a unity bundle'))
+sys.modules['UnityPy'] = unity
+sys.modules['aklz4'] = types.ModuleType('aklz4')
+import face_switcher
+with tempfile.TemporaryDirectory() as tmp:
+    ab = Path(tmp) / 'ab'
+    (ab / 'ui' / 'autochess').mkdir(parents=True)
+    (ab / 'chararts').mkdir()
+    (ab / 'chararts' / 'char_x.ab').write_bytes(b'nope')
+    sys.argv = ['face_switcher.py', '--game', str(ab), '--only', 'char_x', '--json']
+    face_switcher.main()
+`], { encoding: 'utf8', env: ENV });
+    assert.equal(bad.status, 0, bad.stderr);
+    assert.match(bad.stderr, /FAIL char_x\.ab: RuntimeError: not a unity bundle/);
+    assert.doesNotMatch(`${bad.stdout}${bad.stderr}`, /Traceback/);
+    assert.equal(bad.stdout.trim(), '{}');
+  });
 });
 
 describe('extracted board-scene files (when a local client was extracted)', { skip: !manifest && 'no data/local-assets.json' }, () => {

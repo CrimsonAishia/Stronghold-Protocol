@@ -135,6 +135,31 @@ print(json.dumps(fx.mat_point(m)))`);
     assert.ok(Math.abs(out[1] - 0.232324) < 1e-5 && Math.abs(out[2] + 0.249603) < 1e-5, JSON.stringify(out));
   });
 
+  test('mesh-device mounts follow explicit Graphic bindings even when the object name is not a mount name', () => {
+    const out = py(`
+from types import SimpleNamespace as NS
+file = object()
+def obj(i, kind, data): return NS(path_id=i, type=NS(name=kind), assets_file=file, data=data)
+def transform(i, go, pos, children=[]):
+    return obj(i, 'Transform', {'m_GameObject':go, 'm_LocalPosition':dict(zip('xyz',pos)),
+        'm_LocalRotation':dict(zip('xyzw',[0,0,0,1])), 'm_LocalScale':dict(zip('xyz',[1,1,1])), 'm_Children':children})
+def go(i, name, components): return obj(i,'GameObject',{'m_Name':name,'m_Component':[{'component':c} for c in components]})
+root=go(1,'trap', [2,3]); mesh=go(4,'arbitrary_mesh', [5]); muzzle=go(6,'FixedMuzzle',[7])
+objects={o.path_id:o for o in [root,transform(2,1,[99,99,99],[5,7]),
+    obj(3,'MonoBehaviour',{'_specialPoint0':5,'_muzzleTransform':7}),
+    mesh,transform(5,4,[0,0,0]),muzzle,transform(7,6,[0,-.138,-.456])]}
+env=NS(prefabs=lambda *a,**kw:{'trap':root},tt=lambda o:o.data,
+    resolve=lambda f,p:(file,objects.get(p)) if isinstance(p,int) else (None,None),script=lambda o:('','Graphic'))
+normal=fx.skin_points(env,'bundle','trap',None)
+bound=fx.skin_points(env,'bundle','trap',None,bound_mounts=True)
+print(json.dumps([normal,bound]))`);
+    const [normal, bound] = out;
+    assert.equal(normal.SpecialPoint0, undefined);
+    assert.deepEqual(bound.SpecialPoint0.all.pos, [0, 0, 0]);
+    assert.deepEqual(bound.Muzzle.all.pos, [0, -.138, -.456]);
+    assert.deepEqual(bound.Muzzle, bound.FixedMuzzle);
+  });
+
   test('emitter lists and the live-particle estimate', () => {
     const out = py(`
 f = {'_castEffects': [{'_directionType': 0, '_effects': ['x_attack_01_start', '', '', ''], '_startEvent': 2, '_endEvent': 3},
@@ -393,6 +418,47 @@ print(json.dumps([fx.graph_links(state), fx.graph_links('not json'), fx.bb_abili
     assert.deepEqual(none, [[], [], []]);
     assert.deepEqual(named, [['gnosis_t_2', 'triggerability_tick_trigger', 'gnosis_t_2_buff']]);
     assert.ok(types.includes('CreateBuff'), 'nested nodes are walked');
+  });
+
+  test('graph_projectiles / template_projectiles: the shots a template fires (塔露拉 S3\'s volley) join the skill whose buff carries it (round 85)', () => {
+    const out = py(`
+N = lambda t, **kw: {'$type': 'Torappu.Battle.Action.Nodes+' + t, **kw}
+volley = json.dumps([N('CheckOxiFireRainSlot'), N('EmitDirectionalMapEdgeProjectileVolley', _projectileKey='projectile_chr_oxi_s_3_heatwave',
+  _halfWidth=2, _maxBackDistance=11.0, _forwardExtensionKey='wave_exit_distance')])
+mixed = json.dumps([N('CheckSourceProjectileKey', _projectileKey='projectile_x_checked'), N('AtkScaleUp', _filterProjectileKey='projectile_x_filtered'),
+  N('CreateProjectileFollowEffect', _projectileKey='projectile_x_followed'), N('CheckUnitCurrentMode', _succeedNodes=[N('EmitProjectile', _projectileKey='Projectile_X_Nested')]),
+  N('Act55SideEmitHorizontalFireballs', _projectileKey='projectile_x_fireball'), N('EmitProjectile', _projectileKey='projectile_x_nested'), N('EmitProjectile', _projectileKey='')])
+T = {'oxi_s_3_wave': {'effect': None, 'graph': [], 'projectiles': [['ON_BUFF_TRIGGER', 'EmitDirectionalMapEdgeProjectileVolley', 'projectile_chr_oxi_s_3_heatwave']]},
+     'a': {'effect': None, 'graph': [], 'creates': ['b', 'a'], 'projectiles': [['ON_BUFF_START', 'EmitProjectile', 'p_a']]},
+     'b': {'effect': None, 'graph': [], 'creates': ['c', 'a'], 'projectiles': [['ON_BUFF_FINISH', 'EmitProjectile', 'p_b'], ['ON_BUFF_START', 'EmitProjectile', 'p_a']]},
+     'c': {'effect': 'x_loop', 'graph': []}}
+print(json.dumps([fx.graph_projectiles(volley), fx.graph_projectiles(mixed), fx.graph_projectiles('not json'),
+  fx.template_projectiles(T, 'oxi_s_3_wave'), fx.template_projectiles(T, 'a'), fx.template_projectiles(T, 'c'), fx.template_projectiles(T, None),
+  fx.template_projectiles(T, 'unknown')]))`);
+    const [volley, mixed, none, oxi, chain, plain, nokey, unknown] = out;
+    assert.deepEqual(volley, [['EmitDirectionalMapEdgeProjectileVolley', 'projectile_chr_oxi_s_3_heatwave']]);
+    assert.deepEqual(mixed, [['EmitProjectile', 'projectile_x_nested'], ['Act55SideEmitHorizontalFireballs', 'projectile_x_fireball']],
+      'emitters only (nested ones too, lower case, once each): a key check, a filter, a follow effect fire nothing');
+    assert.deepEqual(none, []);
+    assert.deepEqual(oxi, ['projectile_chr_oxi_s_3_heatwave']);
+    assert.deepEqual(chain, ['p_a', 'p_b'], 'the templates it creates, once each (no loop)');
+    assert.deepEqual([plain, nokey, unknown], [[], [], []]);
+  });
+
+  test('merge_recrawl: a --fx-units run replaces the units, skills and skins it crawled, adds new projectiles, keeps the rest (round 85)', () => {
+    const out = py(`
+prev = {'units': {'char_a': {'refs': ['a1']}, 'char_b': {'refs': ['b1']}}, 'skills': {'sk_a': {'projectiles': []}, 'sk_b': {'projectiles': []}},
+        'projectiles': {'p_old': {'main': 'old'}}, 'skins': {'char_a': {'points': 1}, 'char_b': {'points': 2}}}
+crawled = {'units': {'char_a': {'refs': ['a1', 'a2']}}, 'skills': {'sk_a': {'projectiles': ['p_new']}},
+           'projectiles': {'p_new': {'main': 'new'}, 'p_old': {'main': 'recrawled'}}, 'skins': {'char_a': {'points': 3}}}
+u, p, s, k = fx.merge_recrawl(prev, crawled)
+print(json.dumps([u, p, s, k, fx.merge_recrawl({'units': None}, {})]))`);
+    const [units, projectiles, skills, skins, empty] = out;
+    assert.deepEqual(units, { char_a: { refs: ['a1', 'a2'] }, char_b: { refs: ['b1'] } });
+    assert.deepEqual(projectiles, { p_new: { main: 'new' }, p_old: { main: 'old' } }, 'an earlier projectile record stays (other units fly it)');
+    assert.deepEqual(skills, { sk_a: { projectiles: ['p_new'] }, sk_b: { projectiles: [] } });
+    assert.deepEqual(skins, { char_a: { points: 3 }, char_b: { points: 2 } });
+    assert.deepEqual(empty, [{}, {}, {}, {}]);
   });
 
   test('group_select / attack_extras / config_ability: how a group picks its sub-abilities, mount points, multi-shot fields', () => {

@@ -5,4 +5,6 @@
 export const PRODUCT_CONFIG = Object.freeze({
   /** Setting dialog only shows Chinese and Japanese voice dubs per asset distribution plan. */
   settingsVoiceLangs: Object.freeze(['cn', 'jp']),
+  /** Whether the settings UI exposes the interface language selector (fork hides it by default). */
+  showLanguageSelector: false,
 });
