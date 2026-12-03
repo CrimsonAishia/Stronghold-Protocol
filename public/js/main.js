@@ -74,13 +74,8 @@ import { recordError, installTrafficMeter } from './diag.js';
 import { installContent, installContentSet } from './content.js';
 import { cosmetics } from './cosmetics.js';
 import { sanitizeVersions, roomVersion, isDefaultVersion, matchFrameVersion, musicSeason, seasonOf, startupVersion, REGULATION_SEASON } from './versions.js';
-import { createBakaboxBridge } from './integrations/bakaboxBridge.js';
-import { createSocialService, getSocialService } from './social/service.js';
-import { socialStore, setRoomShare } from './social/store.js';
-import { installSessionName, canPlayOnline } from './social/sessionName.js';
-import { installPresence } from './social/presence.js';
-import { FriendsDrawer } from './ui/friendsDrawer.js';
-import { InviteHost } from './ui/inviteOverlay.js';
+import { createPlatformIntegration } from './integrations/platformRuntime.js';
+import { PlatformHosts } from './integrations/platformHosts.js';
 
 const RESTORE_GRACE_MS = 1500;
 const JOIN_DELAY_MS = 350;
@@ -115,6 +110,7 @@ let joinTimer = null;
 let joinInFlight = false;
 /** The rehearsal installer (battle/rehearsal.js): its tasks follow the match on screen (see wireNet's store hook). */
 let rehearsal = null;
+let platformIntegration = null;
 
 function clearPendingJoin() {
   store.patch('ui', { pendingJoin: null });
@@ -313,17 +309,6 @@ function wireNet() {
   net.on('m.emote', (msg) => {
     store.set((s) => ({ emotes: [...s.emotes.slice(-(EMOTE_KEEP - 1)), { seq: ++seq, playerId: msg.playerId, id: msg.id, at: Date.now() }] }));
   });
-  net.on('room.inviteReceived', (msg) => {
-    if (msg?.invite) getSocialService()?.upsertInvite(msg.invite);
-  });
-  net.on('room.inviteUpdated', (msg) => {
-    const inv = msg?.invite;
-    if (!inv) return;
-    getSocialService()?.upsertInvite(inv);
-    if (inv.status === 'declined' && inv.hostPlayerId === store.get().me?.playerId) {
-      toast(t('好友婉拒了你的同盟邀请'), 'info');
-    }
-  });
 
   // Entering (title → lobby) while already online also needs the deep-link join.
   store.subscribe((s, prev) => {
@@ -333,10 +318,6 @@ function wireNet() {
     // the match on screen is over (left, closed, kicked, a new session): a rehearsal task of it is dead, and the frame
     // that cancels it may never arrive (a disposed match sends nothing) — the page stops what it is running itself
     if (selectRoute(prev) === 'game' && selectRoute(s) !== 'game') rehearsal?.clear();
-    // Clearing room share on room leave or match start
-    if ((!s.room && prev.room) || (s.room?.inMatch && !prev.room?.inMatch)) {
-      setRoomShare(false);
-    }
   });
 }
 
@@ -388,33 +369,6 @@ function App() {
   const [error, resetError] = useErrorBoundary((err) => console.error('[ui] screen crashed', err));
   const Screen = SCREENS[route] || LobbyScreen;
 
-  const handleJoinFriendRoom = async (roomShare) => {
-    const code = typeof roomShare === 'string' ? roomShare : roomShare?.code;
-    const origin = typeof roomShare === 'object' && roomShare ? roomShare.origin : null;
-    if (!code) return;
-    if (origin && typeof location !== 'undefined' && location.origin && origin !== location.origin) {
-      toast(t('该好友所在的游戏服务器与当前不同，暂不支持跨服直接加入'), 'warn');
-      return;
-    }
-    const s = store.get();
-    if (s.room) {
-      if (s.room.code !== code) toast(t('你已在其他同盟中，请先离开当前同盟'), 'warn');
-      return;
-    }
-    if (!s.session.entered || net.status !== 'online') {
-      store.patch('ui', { pendingJoin: code });
-      getSocialService()?.closeDrawer();
-      schedulePendingJoin();
-      return;
-    }
-    try {
-      await joinKnown('room.join', code);
-      getSocialService()?.closeDrawer();
-    } catch (err) {
-      toastError(err);
-    }
-  };
-
   return html`<div class="app-root">
     <div class="app-bg" aria-hidden="true"></div>
     ${error ? html`<${ScreenCrashed} error=${error} reset=${resetError} />` : html`<${Screen} key=${route} />`}
@@ -427,8 +381,7 @@ function App() {
     <${LoadoutHost} />
     <${StatsHost} />
     <${VoteOverOverlays} />
-    <${InviteHost} />
-    <${FriendsDrawer} service=${getSocialService()} onJoinRoom=${handleJoinFriendRoom} />
+    <${PlatformHosts} onJoinRoom=${platformIntegration?.joinFriendRoom} />
   </div>`;
 }
 
@@ -492,6 +445,14 @@ async function boot() {
     ui: { ...s.ui, pendingJoin },
   }));
 
+  platformIntegration = createPlatformIntegration({
+    net,
+    store,
+    joinKnown,
+    schedulePendingJoin,
+    toast,
+    toastError,
+  });
   wireNet();
   installStatsRecorder(store); // follows the match on screen, so a 放弃模拟 can be recorded (ui/stats.js)
   // the loadout / 干员持有 / 自选 settings by operator, shown for the data on screen (DESIGN §35.23; a v1 store migrates)
@@ -535,21 +496,7 @@ async function boot() {
   // the language (and its UI translations) before the first render: no Chinese flash for an English player
   const langReady = initLang().catch((err) => console.warn('[app] language setup failed', err));
   await Promise.all([waitForFonts(1200), connectWhenReady, langReady]);
-  // BakaBox integration: non-blocking startup
-  const bridge = createBakaboxBridge();
-  createSocialService({ bridge });
-  installSessionName({ net, store, socialStore });
-  installPresence({
-    bridge,
-    store,
-    socialStore,
-    getShareRoomCode: () => {
-      const s = store.get();
-      if (!s.room || s.room.inMatch || s.room.mode !== 'coop' || s.room.public !== true) return null;
-      if (!canPlayOnline(socialStore.get().selfProfile)) return null;
-      return s.room.code || null;
-    },
-  });
+  platformIntegration.start();
 
   const root = document.getElementById('app');
   render(html`<${App} />`, root);

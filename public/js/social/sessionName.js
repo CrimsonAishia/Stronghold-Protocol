@@ -22,9 +22,10 @@ export function canPlayOnline(profile) {
 
 /** Keep entered sessions in sync even when the host bridge/profile arrives after boot. */
 export function installSessionName({ net, store, socialStore }) {
+  let disposed = false;
   let ticketGen = 0;
   const sync = () => {
-    if (!store.get().session.entered || socialStore.get().profileChecked === false) return;
+    if (disposed || !store.get().session.entered || socialStore.get().profileChecked === false) return;
     const prof = socialStore.get().selfProfile;
     const name = profileName(prof);
     const accountId = name ? profileAccountId(prof) : null;
@@ -33,7 +34,7 @@ export function installSessionName({ net, store, socialStore }) {
     if (name && svc && typeof svc.getAuthTicket === 'function' && socialStore.get().extendedCapabilities?.authTicket) {
       const gen = ++ticketGen;
       void svc.getAuthTicket().then((ticket) => {
-        if (gen !== ticketGen || !ticket) return;
+        if (disposed || gen !== ticketGen || !ticket) return;
         const latestProf = socialStore.get().selfProfile;
         const latestName = profileName(latestProf);
         if (latestName === name && store.get().session.entered) {
@@ -53,5 +54,11 @@ export function installSessionName({ net, store, socialStore }) {
     if (state.session.entered !== prev.session.entered || state.me.playerId !== prev.me.playerId) sync();
   });
   sync();
-  return () => { unsubProfile(); unsubSession(); };
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    ticketGen += 1;
+    unsubProfile();
+    unsubSession();
+  };
 }
