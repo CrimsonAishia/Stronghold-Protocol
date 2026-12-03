@@ -27,6 +27,7 @@ import { updateRotateHintPwaI18n } from './device.js';
 import { html } from './components.js';
 import { ComboBox } from './comboBox.js';
 import { PRODUCT_CONFIG } from '../product/config.js';
+import { loadProductUiMessages } from '../product/i18n.js';
 
 /** The switch's own label, in both languages (whoever opens it may not read the current one). */
 const SWITCH_LABEL = 'Language / 语言'; // i18n-ignore
@@ -88,6 +89,7 @@ export function loadUiMessages(lang, doFetch = defaultFetch) {
       const res = await doFetch(url, { cache: 'no-cache' });
       if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : '???'}`);
       addMessages(lang, await res.json());
+      addMessages(lang, await loadProductUiMessages(lang, doFetch));
       const overlay = langInfo(lang)?.uiOverlay;
       if (overlay) {
         try {

@@ -22,6 +22,7 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SOCIAL_LOBBY_OPTION_KEYS } from '../social/options.js';
 import { ROOM_CODE_LEN, SPECTATOR_SEATS_CAP, acceptedSpectatorSeats } from '../../shared/constants.js';
 
 import { DEFAULT_VERSION, LOBBY_DEFAULT_VERSION, VERSIONS, versionById } from '../../shared/versions.js';
@@ -35,7 +36,7 @@ export const noopLog = { info() {}, warn() {}, error() {}, debug() {} };
 const NET_OPTION_KEYS = ['reconnectWindowMs', 'heartbeatMs', 'helloTimeoutMs', 'ratePerSec', 'rateBurst', 'maxConnections', 'maxOnline', 'abuseDropsPerSec',
   'maxConnectionsPerAddr', 'heavyPerSec', 'heavyBurst', 'trustProxy'];
 const LOBBY_OPTION_KEYS = ['lobbyGraceMs', 'maxRooms', 'maxRoomsPerAddr', 'maxMatchesPerAddr', 'resyncMinGapMs', 'soloReconnectWindowMs', 'versionVoteMs', 'versionRetryMs', 'maxSpectators',
-  'platform', 'serverId', 'requireVerifiedAccount', 'inviteTtlMs', 'inviteCooldownMs'];
+  ...SOCIAL_LOBBY_OPTION_KEYS];
 
 /**
  * Bind address used when neither the `host` option nor `HOST` says otherwise: one dual-stack socket, so the server

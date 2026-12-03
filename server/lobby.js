@@ -259,7 +259,8 @@ import { msg, wireMessage } from '../shared/i18n.js';
 import { DEFAULT_VERSION } from '../shared/versions.js';
 import { CARD_ROSTER, cardEntries, parseCardRoster } from '../shared/cardRoster.js';
 import { parseTestModeEnv, testModeGate, unrecognizedTestMode } from './testMode.js';
-import { initializeLobbySocial, lobbySocialMethods, socialWelcomeInfo } from './social/lobbySocial.js';
+import { initializeLobbySocial, socialWelcomeInfo } from './social/lobbySocial.js';
+import { LobbySocialSupport } from './social/lobbySocialSupport.js';
 
 /** Room code alphabet: uppercase letters without I and O (and no digits, so no 0/1). */
 export const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -552,7 +553,7 @@ export class Room {
 }
 
 /** Room registry + lobby message handlers. Pass an instance as the `handler` of net.js Network. */
-export class Lobby {
+export class Lobby extends LobbySocialSupport {
   /**
    * @param {{
    *   registry: import('./net.js').SessionRegistry,
@@ -581,6 +582,7 @@ export class Lobby {
    */
   constructor({ registry, log = noopLog, MatchClass = DefaultMatch, getData = defaultGetData, now = Date.now, seedFn, content = null, plugins = null, hosts = null,
     versions = null, versionHosts = null, simPool = null, options = {} }) {
+    super();
     this.registry = registry;
     /** the vanilla content set every room plays (header "Content identity"), or null */
     this.vanilla = content && isContentHash(content.cs) ? Object.freeze({ cs: content.cs, vanilla: true, plugins: Object.freeze([]) }) : null;
@@ -749,51 +751,6 @@ export class Lobby {
   // ---------------------------------------------------------------------------------------------------
   // net.js handler interface
   // ---------------------------------------------------------------------------------------------------
-
-  /** Verify an auth ticket presented in `hello` via the configured platform adapter. */
-  verifyHello(ticket) {
-    return lobbySocialMethods.verifyHello.call(this, ticket);
-  }
-
-  /** Whether hello tickets are verified against a configured platform backend. */
-  requiresPlatformAuth() {
-    return lobbySocialMethods.requiresPlatformAuth.call(this);
-  }
-
-  /** When no platform backend is configured, trust the BakaBox host-supplied accountId unless strict mode is on. */
-  trustsClientAccountId() {
-    return lobbySocialMethods.trustsClientAccountId.call(this);
-  }
-
-  /** Whether multiplayer requires a server-verified platform accountId (strict mode). */
-  requiresVerifiedAccount() {
-    return lobbySocialMethods.requiresVerifiedAccount.call(this);
-  }
-
-  /** Whether `session` passes multiplayer admission (login + optional verified account). */
-  canUseMultiplayer(session) {
-    return lobbySocialMethods.canUseMultiplayer.call(this, session);
-  }
-
-  /** Bump directory revision when a public coop room changes visibly. */
-  bumpDirectory(room) {
-    return lobbySocialMethods.bumpDirectory.call(this, room);
-  }
-
-  /** Deliver an invite status update to connected sessions of the host and recipient. */
-  notifyInviteUpdate(inv) {
-    return lobbySocialMethods.notifyInviteUpdate.call(this, inv);
-  }
-
-  /** Cancel pending invites for a room instance and notify connected participants. */
-  invalidateRoomInvites(room, reason) {
-    return lobbySocialMethods.invalidateRoomInvites.call(this, room, reason);
-  }
-
-  /** Handle account logout or switch on a session: cancel old invites and leave coop rooms if unverified/switched. */
-  onAccountChange(session, prevAccountId, nextAccountId) {
-    return lobbySocialMethods.onAccountChange.call(this, session, prevAccountId, nextAccountId);
-  }
 
   /**
    * After `welcome`: resend room state / match state for resumed (or repeated) hellos.
@@ -1192,21 +1149,6 @@ export class Lobby {
     return OK;
   }
 
-  setPublic(session, params) {
-    return lobbySocialMethods.setPublic.call(this, session, params);
-  }
-
-  listRooms(session, msg = {}) {
-    return lobbySocialMethods.listRooms.call(this, session, msg);
-  }
-
-  invite(session, params) {
-    return lobbySocialMethods.invite.call(this, session, params);
-  }
-
-  inviteRespond(session, params) {
-    return lobbySocialMethods.inviteRespond.call(this, session, params);
-  }
 
   /**
    * room.spectate: one of a co-op room's spectator seats (room.maxSpectators: SP_MAX_SPECTATORS, default MAX_SPECTATORS), in its lobby or during its match (header). In a

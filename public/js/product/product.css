@@ -1,0 +1,3 @@
+/* Product / fork stylesheet entry (native CSS @import, no bundler). */
+@import url('/css/screens/friends.css');
+@import url('/css/screens/chat.css');

@@ -29,9 +29,10 @@ import { scanPacks, createPackRegistry, packIndexOf } from '../server/packs.js';
 import { createDataStore } from '../public/js/data.js';
 import { checkPack, packTemplate } from '../tools/i18n.mjs';
 import { writePackIndex } from '../tools/packs.mjs';
+import { readProductUiMessages } from '../tools/product-i18n.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const EN = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/i18n/en.json'), 'utf8'));
+const EN = readProductUiMessages(ROOT, 'en', JSON.parse(fs.readFileSync(path.join(ROOT, 'public/i18n/en.json'), 'utf8')));
 const ZH_TW = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/i18n/zh-TW.json'), 'utf8'));
 /** The 设置 note of a pack marked as machine translation (ui/lang.js machineTranslationNote). */
 const MT_NOTE = '当前语言的界面文字为机器翻译，可能不够准确，欢迎在 GitHub 上指正。';

@@ -36,6 +36,7 @@ async function setup(ctx, preference = null, address = 'https://example.test/') 
     },
   };
   globalThis.fetch = (url) => {
+    if (url.startsWith('/i18n/product/')) return Promise.resolve({ ok: true, json: async () => ({}) });
     calls.push(url);
     const request = Promise.withResolvers();
     if (!pending.has(url)) pending.set(url, []);

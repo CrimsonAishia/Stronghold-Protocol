@@ -46,7 +46,7 @@
 // Texts go through t() (docs/I18N.md); the module-level tables hold msgids (N_) translated where they are shown, the
 // config.json mode texts come localized from data.js.
 
-import { TestMark } from '../ui/testConsole.js';
+import { RecentAllianceKeys } from '../integrations/recentAllianceKeys.js';
 import { ResumeMatchButton } from '../ui/resumeMatch.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from '../../vendor/hooks.module.js';
 import { DIFFICULTIES, DIFFICULTY_NAMES, DIFFICULTY_COLORS, ROOM_CODE_LEN, MAX_SEATS, spectatorSeatLimit, modeIdFor, ERR } from '../../../shared/constants.js';
@@ -73,9 +73,8 @@ import { RegModeGlyph, RegCrosshair, ModeChoiceIcon, RegHolo, RegSimSwitch, RegS
 import { PwaInstallButton, detectFeatures, useMediaQuery, SHORT_SCREEN_QUERY } from '../ui/device.js';
 import { LoadoutButton } from './loadout.js';
 import { FriendsDrawerButton } from '../ui/friendsDrawer.js';
-import { socialStore } from '../social/store.js';
-import { canPlayOnline } from '../social/sessionName.js';
-import { refreshOnlineLogin } from '../social/onlineAccess.js';
+import { useRoomRadar } from '../integrations/roomRadarController.js';
+import { createJoinKnown, ensureOnlineLogin, useSocialLobbyAccess } from '../integrations/socialLobbyAccess.js';
 import { net, identity } from '../net.js';
 import { store, useStore, shallowEqual, loadPref, savePref } from '../store.js';
 import { data, getConfig, getMode, getStage, localAsset, useData } from '../data.js';
@@ -289,20 +288,12 @@ export function sendRememberedAiLast(mode, request, load = loadPref) {
   return request('room.setAiPicksLast', { on: true }).then(() => true, () => false);
 }
 
-export async function joinKnown(type, key, extra = {}) {
-  await refreshOnlineLogin();
-  const payload = { code: key, ...(extra && typeof extra === 'object' ? extra : {}) };
-  try { return await net.request(type, payload); } catch (err) {
-    if (err?.code !== ERR.TEST_CONFIRM) throw err;
-    const text = type === 'room.spectate'
-      ? t('这是测试房间，不计入任何记录。确认观战？')
-      : t('这是测试房间，不计入任何记录。确认加入？');
-    if (await confirmDialog({ title: t('测试'), text })) {
-      await refreshOnlineLogin();
-      return net.request(type, { ...payload, testAck: true });
-    }
-  }
-}
+export const joinKnown = createJoinKnown({
+  ensureOnlineLogin,
+  request: (type, payload) => net.request(type, payload),
+  confirm: confirmDialog,
+  t,
+});
 
 const FALLBACK_TIPS = [
   N_('联合模拟在选择策略时可以进行一次跳过'),
@@ -930,7 +921,6 @@ export function AllianceSelect({
   // welcome.maxSpectators from the lobby (null: an old server, the default MAX_SPECTATORS)
   const spectatorCap = spectatorSeatLimit(maxSpectators);
   const diffName = DIFFICULTY_NAMES[difficulty] ? t(DIFFICULTY_NAMES[difficulty]) : '';
-  const shownRecent = Array.isArray(recent) ? recent.slice(0, 3) : [];
   return html`<${Modal} open=${true} onClose=${onClose} class="ally" veilClass="proto-veil">
     <div class="ally__body">
       <div class="proto__bg ally__bg" aria-hidden="true"></div>
@@ -991,12 +981,7 @@ export function AllianceSelect({
                 title=${t('以观战者身份进入：不占博士席位，只能观看（每个同盟最多 {MAX_SPECTATORS} 名，模拟进行中也可进入）', { MAX_SPECTATORS: spectatorCap })}>
                 ${busy === 'spectate' ? html`<${Spinner} size="sm" />` : html`<${Icon} name="eye" />`}${t('观战')}</button>
             </div>
-            <span class="ally-recent join-foot">
-              ${shownRecent.length ? html`<span class="t-lo">${t('最近的同盟')}</span>
-                ${shownRecent.map((c) => html`<button key=${c} type="button" class="code-chip num" title=${t('填入密钥（不会直接加入）')}
-                  onClick=${() => onCode(c)}>${c}${Array.isArray(marks) && marks.includes(c) ? html` <${TestMark} />` : null}</button>`)}`
-                : html`<span class="t-dim">${t('向同伴索取 {ROOM_CODE_LEN} 位同盟密钥，或直接打开邀请链接', { ROOM_CODE_LEN })}</span>`}
-            </span>
+            <${RecentAllianceKeys} recent=${recent} marks=${marks} onCode=${onCode} />
             <button type="button" class="ally-card__bar ally-card__bar--join" disabled=${!codeOk || !online || busy === 'join'} onClick=${() => onJoin()}>
               <span class="ally-card__icon"><${Icon} name="users" /></span>${t('加入同盟')}${busy === 'join' ? html`<${Spinner} size="sm" />` : null}
             </button>
@@ -1023,31 +1008,10 @@ export function LobbyScreen() {
   // the open dialogs: 选择同盟方式 (同盟模拟 / 密钥加入) and 选择模拟协议 (独立模拟); 规程's official 请选择模拟难度 (regOpen:
   // the entry that opened it — 'fast' 极速模拟, 'solo' 独立模拟)
   const [allyOpen, setAllyOpen] = useState(false);
-  const selfProfile = useStore((s) => s.selfProfile, Object.is, socialStore);
-  const loggedIn = canPlayOnline(selfProfile);
-  useEffect(() => { if (!loggedIn) setAllyOpen(false); }, [loggedIn]);
-  const publicPrefKey = (() => {
-    const id = selfProfile?.uid || selfProfile?.businessUserId || '';
-    return id ? `lobby.createPublic.${id}` : '';
-  })();
-  const [createPublic, setCreatePublic] = useState(() => (publicPrefKey ? loadPref(publicPrefKey, false) === true : false));
-  useEffect(() => {
-    setCreatePublic(publicPrefKey ? loadPref(publicPrefKey, false) === true : false);
-  }, [publicPrefKey]);
-  const setCreatePublicPref = (on) => {
-    const next = on === true;
-    setCreatePublic(next);
-    if (publicPrefKey) savePref(publicPrefKey, next);
-  };
-
-  // Public room radar directory state
-  const [directory, setDirectory] = useState(null);
-  const [radarLoading, setRadarLoading] = useState(false);
-  const [radarRefreshing, setRadarRefreshing] = useState(false);
-  const [radarStaleError, setRadarStaleError] = useState(false);
-  const [radarSelectedId, setRadarSelectedId] = useState(null);
-  const dirInFlight = useRef(false);
-  const dirQueued = useRef(false);
+  const { loggedIn, createPublic, setCreatePublic } = useSocialLobbyAccess({
+    allyOpen,
+    onCloseAlly: () => setAllyOpen(false),
+  });
   const [soloOpen, setSoloOpen] = useState(false);
   const [regOpen, setRegOpen] = useState(/** @type {null | 'fast' | 'solo'} */ (null));
   // 规程's 个人模拟 | 联合模拟 switch (RegulationEntries), remembered in this browser
@@ -1102,7 +1066,7 @@ export function LobbyScreen() {
 
   const openMode = async (m) => {
     if (m === 'solo') { setSoloOpen(true); return; }
-    try { await refreshOnlineLogin(); setAllyOpen(true); } catch (err) { toastError(err); }
+    try { await ensureOnlineLogin(); setAllyOpen(true); } catch (err) { toastError(err); }
   };
   const openReg = async (k) => {
     if (k === 'ally') { await openMode('coop'); return; }
@@ -1123,85 +1087,7 @@ export function LobbyScreen() {
       if (alive.current) setBusy(null);
     }
   };
-  const fetchDirectoryRef = useRef(null);
-  const directoryRef = useRef(null);
-  directoryRef.current = directory;
-  const dirParamsRef = useRef(null);
-  dirParamsRef.current = {
-    allyOpen,
-    online,
-    selectedId: radarSelectedId,
-  };
-
-  const fetchDirectory = async ({ manual = false, resetSelectionOnMissing = false } = {}) => {
-    const cur = dirParamsRef.current;
-    if (!cur.allyOpen || !cur.online) return;
-    if (dirInFlight.current) {
-      dirQueued.current = true;
-      return;
-    }
-    dirInFlight.current = true;
-    if (!directoryRef.current) setRadarLoading(true);
-    if (manual) setRadarRefreshing(true);
-    try {
-      const res = await net.request('room.list', { all: true });
-      if (!alive.current || !dirParamsRef.current.allyOpen) return;
-      setDirectory(res);
-      setRadarStaleError(false);
-      const sel = dirParamsRef.current.selectedId;
-      if (sel && !(res?.rooms || []).some((r) => r.roomInstanceId === sel)) {
-        setRadarSelectedId(null);
-        if (resetSelectionOnMissing) {
-          toast(t('所选房间已关闭或取消公开'), 'info');
-        }
-      }
-    } catch (err) {
-      if (!alive.current) return;
-      setRadarStaleError(true);
-      if (manual) toastError(err);
-    } finally {
-      dirInFlight.current = false;
-      if (alive.current) {
-        setRadarLoading(false);
-        setRadarRefreshing(false);
-        if (dirQueued.current && dirParamsRef.current.allyOpen && dirParamsRef.current.online) {
-          dirQueued.current = false;
-          fetchDirectory({ resetSelectionOnMissing: false });
-        }
-      }
-    }
-  };
-  fetchDirectoryRef.current = fetchDirectory;
-
-  useEffect(() => {
-    if (!allyOpen) {
-      setRadarSelectedId(null);
-      setRadarStaleError(false);
-      return undefined;
-    }
-    if (!online) return undefined;
-    fetchDirectoryRef.current?.({ resetSelectionOnMissing: false });
-    return undefined;
-  }, [allyOpen, online]);
-
-  useEffect(() => {
-    if (!allyOpen || !online) return undefined;
-    const id = setInterval(() => {
-      if (typeof document === 'undefined' || !document.hidden) {
-        fetchDirectoryRef.current?.({ resetSelectionOnMissing: true });
-      }
-    }, 5000);
-    const onVis = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        fetchDirectoryRef.current?.({ resetSelectionOnMissing: true });
-      }
-    };
-    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
-    return () => {
-      clearInterval(id);
-      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis);
-    };
-  }, [allyOpen, online]);
+  const radar = useRoomRadar({ active: allyOpen, online, run, joinKnown });
 
   // 独立模拟: at the difficulty picked on 选择模拟协议; 创建同盟: at the remembered one, changed in the room by the host
   // (`version`: the lobby's, only when welcome.versions is present — protocol §4; omitted when the server offers 第二期下半 alone);
@@ -1209,7 +1095,7 @@ export function LobbyScreen() {
   // the official entries' own mode (极速模拟, or 独立模拟's 规程等级)
   const lobbyRoomPlugins = activeLobbyPlugins(versions ? version : DEFAULT_VERSION);
   const create = (mode, o = {}) => run('create', async () => {
-    if (mode === 'coop') await refreshOnlineLogin();
+    if (mode === 'coop') await ensureOnlineLogin();
     await net.request('room.create', {
       mode, difficulty: mode === 'solo' ? shownSolo : shownCoop, ...(testMode && asTest ? { test: true } : {}), ...(versions ? { version } : {}),
       ...(mode === 'solo' && soloFree && soloTimed === true ? { soloUnlimited: true } : {}),
@@ -1219,39 +1105,6 @@ export function LobbyScreen() {
     });
     return sendRememberedAiLast(mode, (type, fields) => net.request(type, fields));
   });
-  const joinDirectoryRoom = (room) => {
-    if (!room?.code || !room?.roomInstanceId) return;
-    run('join', () => joinKnown('room.join', room.code, {
-      source: 'directory',
-      roomInstanceId: room.roomInstanceId,
-    }).catch((err) => {
-      if (
-        err?.code === ERR.ROOM_NOT_PUBLIC
-        || err?.code === ERR.ROOM_NOT_FOUND
-        || err?.code === ERR.ROOM_FULL
-        || err?.code === ERR.IN_PROGRESS
-      ) {
-        fetchDirectoryRef.current?.({ manual: true, resetSelectionOnMissing: false });
-      }
-      throw err;
-    }));
-  };
-  const spectateDirectoryRoom = (room) => {
-    if (!room?.code || !room?.roomInstanceId) return;
-    run('spectate', () => joinKnown('room.spectate', room.code, {
-      source: 'directory',
-      roomInstanceId: room.roomInstanceId,
-    }).catch((err) => {
-      if (err?.code === ERR.ALREADY) {
-        toast(t('你已经是该同盟的博士：先离开同盟，才能以观战身份进入'), 'warn');
-        return;
-      }
-      if (err?.code === ERR.ROOM_NOT_PUBLIC || err?.code === ERR.ROOM_NOT_FOUND || err?.code === ERR.ROOM_FULL) {
-        fetchDirectoryRef.current?.({ manual: true, resetSelectionOnMissing: false });
-      }
-      throw err;
-    }));
-  };
   const join = (c = code) => {
     // `onClick=${join}` hands the click EVENT as the first argument, and a default parameter only applies to
     // `undefined` — codeArg keeps an event target out of the key and falls back to the input field
@@ -1348,12 +1201,12 @@ export function LobbyScreen() {
       code=${code} onCode=${(v) => setCode(normalizeCode(v))} codeOk=${codeOk} online=${online && loggedIn} busy=${busy}
       onJoin=${join} onSpectate=${spectate} recent=${recent} marks=${marks} focusKey=${!coarse}
       testMode=${testMode} asTest=${asTest} onTest=${setAsTest} maxSpectators=${maxSpectators}
-      createPublic=${createPublic} onCreatePublic=${setCreatePublicPref}
-      directory=${directory} radarLoading=${radarLoading} radarRefreshing=${radarRefreshing} radarStaleError=${radarStaleError}
-      radarSelectedId=${radarSelectedId} onRadarSelect=${setRadarSelectedId}
-      onRadarRefresh=${(opts) => fetchDirectoryRef.current?.(opts)}
-      onJoinDirectoryRoom=${joinDirectoryRoom}
-      onSpectateDirectoryRoom=${spectateDirectoryRoom}
+      createPublic=${createPublic} onCreatePublic=${setCreatePublic}
+      directory=${radar.directory} radarLoading=${radar.loading} radarRefreshing=${radar.refreshing} radarStaleError=${radar.staleError}
+      radarSelectedId=${radar.selectedId} onRadarSelect=${radar.select}
+      onRadarRefresh=${radar.refresh}
+      onJoinDirectoryRoom=${radar.joinRoom}
+      onSpectateDirectoryRoom=${radar.spectateRoom}
       versions=${versions}
       short=${shortScreen} />` : null}
     ${soloOpen ? html`<${ProtocolSelect} roomMode="solo" difficulty=${shownSolo} onDifficulty=${pickDifficulty}

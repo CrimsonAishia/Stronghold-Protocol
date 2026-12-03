@@ -69,8 +69,7 @@ import { openStats } from './stats.js';
 import { SettingsButton, useSettings } from '../ui/settings.js';
 import { LoadoutButton } from './loadout.js';
 import { FriendsDrawerButton } from '../ui/friendsDrawer.js';
-import { socialStore } from '../social/store.js';
-import { getSocialService } from '../social/service.js';
+import { RoomPublicControl, useRoomSocialInvite } from '../integrations/roomSocialControls.js';
 import { PluginTag, VersionTag, isModdedRoom } from '../ui/pluginTag.js';
 import { VersionVote, versionVoteOf } from '../ui/versionVote.js';
 import { VersionPicker } from '../ui/versionPicker.js';
@@ -599,7 +598,7 @@ export function RoomScreen() {
   const versions = useStore((s) => s.versions);
   const myLobby = useStore(lobbyVersion);
   const serverDefault = useStore(serverDefaultVersion);
-  const hostAvailable = useStore((s) => s.hostAvailable, Object.is, socialStore);
+  const { hostAvailable, openFriends } = useRoomSocialInvite();
   const [versionOpen, setVersionOpen] = useState(false);
   const seenVersion = useRef(room ? `${room.code}|${roomVersion(room)}` : '');
   useEffect(() => {
@@ -811,35 +810,7 @@ export function RoomScreen() {
           <span class="rs-key__k">${t('同盟密钥')}</span>
           <b class="rs-key__code num selectable" aria-label=${t('同盟密钥 {code}', { code: room.code })}>${room.code}</b>
           <button type="button" class="rs-key__copy" onClick=${copy} title=${t('复制密钥')}>${t('复制')}</button>
-          ${facts.isHost ? html`
-            <button
-              type="button"
-              role="switch"
-              aria-checked=${room.public === true ? 'true' : 'false'}
-              class=${`rs-key__public${room.public === true ? ' is-on' : ''}`}
-              disabled=${!online || busy === 'public' || room.inMatch}
-              data-testid="room-public-toggle"
-              onClick=${async () => {
-                const target = room.public !== true;
-                const ok = await run('public', () => net.request('room.setPublic', { public: target }));
-                if (ok) toast(target ? t('已公开到房间雷达') : t('已取消公开房间'), 'info');
-              }}
-              title=${room.public === true ? t('取消在房间雷达中公开') : t('公开到房间雷达，让其他博士可直接加入')}
-              aria-label=${t('公开房间')}
-            >
-              <${Icon} name=${room.public === true ? 'eye' : 'key'} />
-              <span>${room.public === true ? t('已公开') : t('公开房间')}</span>
-            </button>
-          ` : html`
-            <span
-              class=${`rs-key__public is-ro${room.public === true ? ' is-on' : ''}`}
-              title=${t('由创建者设置是否公开')}
-              data-testid="room-public-badge"
-            >
-              <${Icon} name=${room.public === true ? 'eye' : 'key'} />
-              <span>${room.public === true ? t('已公开') : t('非公开')}</span>
-            </span>
-          `}
+          <${RoomPublicControl} room=${room} isHost=${facts.isHost} online=${online} busy=${busy} run=${run} />
         </div>` : html`<div class="rs-key rs-key--solo"><${MicroLabel}>SINGLE OPERATOR<//><span>${t('仅限 1 名博士')}</span></div>`}
       </div>
     </header>
@@ -851,7 +822,7 @@ export function RoomScreen() {
         const skin = op ? seatCardSkin(s, op.chess.charId, { myId: me.playerId, localSkins, players: facts.occupied, otherSkins }) : null;
         return html`<${SeatCard} key=${s ? `p${s.playerId}` : `e${i}`} seat=${s} index=${i} room=${room} facts=${facts}
           myId=${me.playerId} busy=${busy} onAddBot=${addBot} onRemoveBot=${removeBot} onKick=${kick} onInvite=${copy}
-          onInviteFriends=${() => getSocialService()?.openDrawer()} hostAvailable=${hostAvailable} onSpectate=${spectate}
+          onInviteFriends=${openFriends} hostAvailable=${hostAvailable} onSpectate=${spectate}
           portrait=${op ? chessPortraitUrl(data.get('assets'), op.chess, { skin }) : null}
           portraitDefault=${op && skin ? chessPortraitUrl(data.get('assets'), op.chess) : null} operator=${op?.chess} onPickCard=${() => setPicking(true)}
           fresh=${shownRoom.current === room.code} />`;

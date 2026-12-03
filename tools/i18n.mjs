@@ -42,6 +42,7 @@ import { checkTranslation } from '../shared/i18n.js';
 import { canonicalLang, isLangCode, languageName, SOURCE_LANG } from '../shared/i18nPacks.js';
 import { APP_VERSION } from '../shared/constants.js';
 import { scanPacks, LANG_DIR } from '../server/packs.js';
+import { readProductUiMessages, writeProductUiTemplate } from './product-i18n.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CJK = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff60]/;
@@ -663,7 +664,7 @@ function langPacks(root = ROOT) {
   const byLang = new Map();
   for (const p of scan.packs) {
     if (p.type !== 'lang') continue;
-    byLang.set(p.manifest.lang, { pack: p, json: JSON.parse(readFileSync(p.files.ui.abs, 'utf8')) });
+    byLang.set(p.manifest.lang, { pack: p, json: readProductUiMessages(root, p.manifest.lang, JSON.parse(readFileSync(p.files.ui.abs, 'utf8'))) });
   }
   return { byLang, skipped: scan.skipped, warnings: scan.warnings };
 }
@@ -801,6 +802,11 @@ async function cmdTemplate(flags) {
   if (target && target.pack.layout !== 'file') throw new Error(`${code} is a folder pack (${target.pack.where}); edit ${target.pack.files.ui.rel} there`);
   const fillCode = flags.fill ? canonicalLang(flags.fill) : null;
   if (flags.fill && !byLang.has(fillCode)) throw new Error(`--fill ${flags.fill}: no such language pack`);
+  const product = writeProductUiTemplate(packRoot, code, { msgids: order, fill: fillCode ? byLang.get(fillCode).json : null, template: packTemplate });
+  if (product) {
+    console.log(`updated ${product.where}: ${product.count} msgids — ${product.kept} translations kept, ${product.added} added`);
+    return;
+  }
   const { json, added, kept } = packTemplate(code, { existing: target ? target.json : null, msgids: order, fill: fillCode ? byLang.get(fillCode).json : null });
   writeCatalog(code, json, packRoot);
   console.log(`${target ? 'updated' : 'wrote'} public/${LANG_DIR}/${code}.json: ${order.length} msgids — ${kept} translations kept, ${added} added${fillCode ? ` (values from ${fillCode})` : ' (empty)'}`);

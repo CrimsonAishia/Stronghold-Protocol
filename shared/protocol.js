@@ -1,7 +1,7 @@
 // Normative message catalogue (DESIGN §8). Used by server (validation) and client (building requests).
 // Every client→server message is `{ t, rid?, ...fields }`. Unknown `t` or invalid fields ⇒ ERR.BAD_MSG.
 
-import { DIFFICULTIES, NAME_MAX_LEN, ROOM_CODE_LEN, ROOM_LIST_MAX_PAGE_SIZE, MAX_SEATS, EMOTES, GEO, REHEARSAL_MAX_CANDIDATES } from './constants.js';
+import { DIFFICULTIES, NAME_MAX_LEN, ROOM_CODE_LEN, MAX_SEATS, EMOTES, GEO, REHEARSAL_MAX_CANDIDATES } from './constants.js';
 import { isDroppableChess } from './standIn.js';
 import { diySlotIds, validateDiyPicks } from './diy.js';
 import { cultivatedStats, isPotential, isCultivate, POTENTIAL_DEFAULT, CULTIVATE_DEFAULT, hasPotentialData } from './potential.js';
@@ -9,7 +9,7 @@ import { isContentHash } from './plugins/identity.js';
 import { isPluginId } from './plugins/manifest.js';
 import { isTestCommand } from './testMode.js';
 import { PLUGIN_OFFER_SLOTS } from './plugins/limits.js';
-import { isAvatarUrl } from './avatar.js';
+import { withPlatformProtocol, PLATFORM_S2C } from './integrations/platformProtocol.js';
 import { LEADER_OPS_MAX } from './leaderOps.js';
 
 // ---- tiny validators -------------------------------------------------------
@@ -508,16 +508,14 @@ const isPluginSelection = (v) => isList(v, 32, (p) => isPlain(p) && isPluginId(p
   && (p.settings === undefined || isMap(p.settings, 32, (k) => isStr(k, 32), isScalar)));
 
 /** @type {Record<string, Record<string, (v:any)=>boolean> & { $optional?: string[] }>} */
-export const C2S = {
+export const C2S = withPlatformProtocol({
   // session & lobby
   // `delta`: the client speaks the state-delta transport (shared/stateDelta.js) and wants m.public / m.private as
   // `m.state` frames. Omitted by every client that cannot decode them — those keep receiving the plain frames, and a
   // server that does not know the field ignores it (it is only read after a full validateC2S pass).
   hello: { name: (v) => isStr(v, NAME_MAX_LEN) && v.trim().length > 0, token: (v) => v == null || isStr(v, 64), version: (v) => v == null || isInt(v, 0, 1e6),
-    noReplace: isBool, claimAt: (v) => isNum(v, 0, Number.MAX_SAFE_INTEGER), delta: (v) => v == null || isInt(v, 0, 1e6), guest: isBool, bakaboxLoggedIn: isBool, avatarUrl: isAvatarUrl,
-    authTicket: (v) => v == null || isStr(v, 4096),
-    accountId: (v) => v == null || isId(v),
-    $optional: ['token', 'version', 'noReplace', 'claimAt', 'delta', 'guest', 'bakaboxLoggedIn', 'avatarUrl', 'authTicket', 'accountId'] },
+    noReplace: isBool, claimAt: (v) => isNum(v, 0, Number.MAX_SAFE_INTEGER), delta: (v) => v == null || isInt(v, 0, 1e6),
+    $optional: ['token', 'version', 'noReplace', 'claimAt', 'delta'] },
   ping: { c: (v) => typeof v === 'number' && Number.isFinite(v) },
   // test: only the literal true (DESIGN §34.8). Omit it for a normal room — `false` is a bad field, so a
   // string cannot sneak in as "not a test". The server still refuses it unless SP_TEST_MODE is on.
@@ -528,28 +526,12 @@ export const C2S = {
   // default create stays the message it was.
   // modeId: an official mode of a laddered version's room mode (规程's solo: 极速模拟 / 规程等级 n); ignored elsewhere
   // plugins: optional initial plugin list chosen in the lobby; omitted uses the server policy defaults.
-  'room.create': { mode: (v) => v === 'solo' || v === 'coop', difficulty: (v) => DIFFICULTIES.includes(v), test: (v) => v === true, version: isVersionId, soloUnlimited: isBool, modeId: isId, public: isBool, plugins: isPluginSelection, $optional: ['test', 'difficulty', 'version', 'soloUnlimited', 'modeId', 'public', 'plugins'] },
-  'room.join': { $optional: ['testAck', 'source', 'roomInstanceId'], testAck: (v) => v === true, code: (v) => isStr(v, ROOM_CODE_LEN + 2) && /^[A-Za-z0-9]+$/.test(v), source: (v) => v === 'directory' || v === 'code' || v === 'invite', roomInstanceId: isId },
-  'room.setPublic': { public: isBool },
-  'room.list': {
-    all: isBool,
-    page: (v) => isInt(v, 1, 1000),
-    pageSize: (v) => isInt(v, 1, ROOM_LIST_MAX_PAGE_SIZE),
-    query: (v) => isStr(v, 64),
-    difficulty: (v) => DIFFICULTIES.includes(v),
-    version: isVersionId,
-    status: (v) => v === 'waiting' || v === 'playing' || v === 'settling',
-    joinableOnly: isBool,
-    $optional: ['all', 'page', 'pageSize', 'query', 'difficulty', 'version', 'status', 'joinableOnly'],
-  },
-  'room.invite': { targetAccountId: isId, requestId: isId },
-  'room.inviteRespond': { inviteId: isId, accept: isBool, testAck: (v) => v === true, $optional: ['testAck'] },
+  'room.create': { mode: (v) => v === 'solo' || v === 'coop', difficulty: (v) => DIFFICULTIES.includes(v), test: (v) => v === true, version: isVersionId, soloUnlimited: isBool, modeId: isId, plugins: isPluginSelection, $optional: ['test', 'difficulty', 'version', 'soloUnlimited', 'modeId', 'plugins'] },
+  'room.join': { $optional: ['testAck'], testAck: (v) => v === true, code: (v) => isStr(v, ROOM_CODE_LEN + 2) && /^[A-Za-z0-9]+$/.test(v) },
   'p2p.enable': { enabled: isBool },
   'p2p.signal': { epoch: isId, to: isId, description: isPeerDescription, candidate: isPeerCandidate, $optional: ['description', 'candidate'] },
   'p2p.ready': { epoch: isId, ready: isBool, seq: (v) => Number.isSafeInteger(v) && v >= 0 },
   'room.leave': {},
-  'room.chat': { text: (v) => typeof v === 'string' && v.length <= 200 && v.trim().length > 0, chatId: (v) => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v), $optional: ['chatId'] },
-  'room.chatHistory': {},
   'room.ready': { ready: isBool },
   'room.setDifficulty': { difficulty: (v) => DIFFICULTIES.includes(v) },
   // the co-op room option 「AI 队友最后选择」 (GitHub #338; host, before the match): the strategy and 机变 drafts order every
@@ -596,7 +578,7 @@ export const C2S = {
   // or while its match runs — never a player seat. The count is the server's maxSpectators: SP_MAX_SPECTATORS sets 1 to
   // SPECTATOR_SEATS_CAP (8); welcome and room.state carry it only when it is not the default MAX_SPECTATORS (2). The host frees one by playerId
   // (the spectator gets room.closed { reason: 'kicked' }). room.leave / g.leave leave a spectator seat like a player seat.
-  'room.spectate': { $optional: ['testAck', 'source', 'roomInstanceId'], testAck: (v) => v === true, code: (v) => isStr(v, ROOM_CODE_LEN + 2) && /^[A-Za-z0-9]+$/.test(v), source: (v) => v === 'directory' || v === 'code' || v === 'invite', roomInstanceId: isId },
+  'room.spectate': { $optional: ['testAck'], testAck: (v) => v === true, code: (v) => isStr(v, ROOM_CODE_LEN + 2) && /^[A-Za-z0-9]+$/.test(v) },
   'room.removeSpectator': { playerId: isId },
   // the room's plugins (DESIGN §32, P1a; host, before the match — like a difficulty change it un-readies the others):
   // the plugins of this server the room switches on, in any order (the server closes the set over their requirements
@@ -713,13 +695,13 @@ export const C2S = {
   // baseline; it is rate-limited like the other resend-heavy intents (server/net.js HEAVY_TYPES, and the lobby's
   // resyncMinGapMs). An old client never sends it and keeps receiving the frames it always got.
   'state.resync': {},
-};
+}, { isInt, isStr, isBool, isId, isVersionId });
 
 // Server → client message types (documentation + client dispatch table keys).
 export const S2C = [
   'welcome', 'ok', 'error', 'pong',
   'p2p.config', 'p2p.signal', 'p2p.frame',
-  'room.state', 'room.closed', 'room.listResult', 'room.inviteReceived', 'room.inviteUpdated', 'm.chat', 'm.chat.history',
+  'room.state', 'room.closed',
   'm.public', 'm.private', 'm.field', 'm.toast', 'm.ticker', 'm.emote', 'm.result',
   // m.layer { playerId, bondId, add } — own live prep layer gain; ephemeral, never replayed on resync.
   'm.layer',
@@ -740,6 +722,7 @@ export const S2C = [
   'b.rehearsal', 'b.rehearsalCancel',
   // server-run combat streaming (legacy / SP_COMBAT=server only)
   'b.snap', 'b.ev',
+  ...PLATFORM_S2C,
 ];
 
 /**
