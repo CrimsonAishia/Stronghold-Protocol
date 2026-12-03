@@ -22,6 +22,34 @@ export const DEFAULT_CHECK_BUDGET_MS = 75000;
 export const DEFAULT_HOSTED_POLL_MS = 1500;
 export const DEFAULT_CACHE_READ_TIMEOUT_MS = 4000;
 
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const HASHED_ASSET_SEGMENT_RE = /\/~[0-9a-f]{16}(?:\/|$)/i;
+
+export function hasContentHashUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl, 'https://placeholder.invalid');
+    const sha = parsed.searchParams.get('sha256');
+    if (sha && SHA256_HEX_RE.test(sha)) return true;
+    return HASHED_ASSET_SEGMENT_RE.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function withPartSha256Url(rawUrl, sha256) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return rawUrl;
+  if (typeof sha256 !== 'string' || !SHA256_HEX_RE.test(sha256)) return rawUrl;
+  try {
+    const isAbsolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl);
+    const parsed = new URL(rawUrl, 'https://placeholder.invalid');
+    parsed.searchParams.set('sha256', sha256.toLowerCase());
+    return isAbsolute ? parsed.toString() : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return rawUrl;
+  }
+}
+
 const nowMs = () => (typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now());
 
 export function defaultManifestUrl(version = APP_VERSION) {
@@ -439,6 +467,7 @@ export function createAssetPartDownloader({
   maxStagedBytes,
   lowMemory = false,
   backgroundVerify = true,
+  autoUpdate = true,
   onEvent,
 } = {}) {
   setActiveAssetVersion(version);
@@ -867,6 +896,7 @@ export function createAssetPartDownloader({
   let queuedRestart = null;
   let resolveQueuedRestart = null;
   let reinstallPending = false;
+  let queuedBackground = false;
   let notifyImportSlot = () => {};
   let checkPromise = null;
   let checkController = null;
@@ -1069,15 +1099,23 @@ export function createAssetPartDownloader({
       for (const url of candidates) {
         if (!isCurrent()) return;
         const step = await runWithDeadline(async (reqSignal) => {
-          const resp = await doFetch(url, { cache: 'no-cache', signal: reqSignal });
+          const resp = await doFetch(url, { cache: 'no-store', signal: reqSignal });
           if (!resp?.ok || /text\/html/i.test(resp.headers?.get?.('content-type') || '')) return null;
           return resp.json().catch(() => null);
         }, 4000, signal);
         if (!isCurrent()) return;
         if (step.ok && isValidReleaseManifest(step.value)) {
+          // A fallback manifest may predate this browser's intact installation.
+          if (step.value.stale === true) return;
           const latestIdentity = await computePartsIdentity(step.value.parts);
           if (!isCurrent()) return;
           if (cred.partsIdentity && latestIdentity !== cred.partsIdentity) {
+            trace('background_update_detected', { previousIdentity: cred.partsIdentity, latestIdentity });
+            if (autoUpdate) {
+              if (bgController === bg) bgController = null;
+              void start(false, { background: true });
+              return;
+            }
             await clearCredential();
             store.removeItem(readyKey);
             sessionVerified = null;
@@ -1447,7 +1485,7 @@ export function createAssetPartDownloader({
           credential: result.credential || null,
           statusText: '素材已就绪，可直接进入游戏',
         });
-        if (result.reason === 'local' && result.lightweight && !result.hasServerDeps && backgroundVerify) {
+        if (result.reason === 'local' && !result.hasServerDeps && backgroundVerify && result.credential) {
           void verifyManifestsInBackground(opId, result.credential);
         }
       } else if (result.error) {
@@ -1489,27 +1527,29 @@ export function createAssetPartDownloader({
     return p;
   }
 
-  async function downloadStream(url, expectedBytes, onProgress) {
-    const isGitee = typeof url === 'string' && (url.includes('gitee.com') || url.includes('foruda.gitee.com'));
-    const targetUrl = isGitee ? `/api/asset-part/stream?url=${encodeURIComponent(url)}` : url;
+  async function downloadStream(url, expectedBytes, onProgress, expectedSha256 = null) {
+    const effectiveUrl = withPartSha256Url(url, expectedSha256);
+    const cacheMode = hasContentHashUrl(effectiveUrl) ? 'default' : 'no-store';
+    const isGitee = typeof effectiveUrl === 'string' && (effectiveUrl.includes('gitee.com') || effectiveUrl.includes('foruda.gitee.com'));
+    const targetUrl = isGitee ? `/api/asset-part/stream?url=${encodeURIComponent(effectiveUrl)}` : effectiveUrl;
     let response;
     if (isGitee) {
       let triedDirect = false;
       try {
-        response = await doFetch(targetUrl, { signal: controller?.signal, cache: 'default' });
+        response = await doFetch(targetUrl, { signal: controller?.signal, cache: cacheMode });
         if (!response.ok || /text\/html/i.test(response.headers?.get('content-type') || '')) {
           triedDirect = true;
-          response = await doFetch(url, { signal: controller?.signal, cache: 'default' });
+          response = await doFetch(effectiveUrl, { signal: controller?.signal, cache: cacheMode });
         }
       } catch (err) {
         if (!triedDirect) {
-          response = await doFetch(url, { signal: controller?.signal, cache: 'default' });
+          response = await doFetch(effectiveUrl, { signal: controller?.signal, cache: cacheMode });
         } else {
           throw err;
         }
       }
     } else {
-      response = await doFetch(url, { signal: controller?.signal, cache: 'default' });
+      response = await doFetch(effectiveUrl, { signal: controller?.signal, cache: cacheMode });
     }
     if (!response.ok) {
       throw Object.assign(new Error(`下载失败 HTTP ${response.status}`), { status: response.status });
@@ -1565,7 +1605,7 @@ export function createAssetPartDownloader({
     return full;
   }
 
-  async function run(reinstall = false) {
+  async function run(reinstall = false, { background = false } = {}) {
     if (typeof globalThis.isSecureContext === 'boolean' && !globalThis.isSecureContext) {
       setState({
         phase: 'error',
@@ -1579,6 +1619,7 @@ export function createAssetPartDownloader({
     bgController?.abort();
     checkController?.abort();
     checkOpId++;
+    const previousSessionVerified = sessionVerified;
     sessionVerified = null;
     paused = false;
     controller = new AbortController();
@@ -1594,6 +1635,8 @@ export function createAssetPartDownloader({
     });
     emit();
 
+    let previousCredential = null;
+    let hasPreviousInstall = false;
     try {
       const candidates = [
         '/api/asset-part/manifest',
@@ -1603,7 +1646,7 @@ export function createAssetPartDownloader({
       let manifest = null;
       for (const url of candidates) {
         try {
-          const resp = await doFetch(url, { signal: controller.signal });
+          const resp = await doFetch(url, { cache: 'no-store', signal: controller.signal });
           if (resp && resp.ok && !/text\/html/i.test(resp.headers?.get('content-type') || '')) {
             const data = await resp.json();
             if (isValidReleaseManifest(data)) {
@@ -1618,10 +1661,24 @@ export function createAssetPartDownloader({
         throw new Error('无法读取素材发布清单，请检查网络连接');
       }
 
-      store.removeItem(serverPathsKey);
       const allParts = manifest.parts;
       const storedRecords = await readRecords();
-      const previousCredential = await readCredential();
+      previousCredential = await readCredential();
+      const previousParts = Array.isArray(storedRecords?.__parts) ? storedRecords.__parts : null;
+      const hasValidPrevCred = isValidCredential(previousCredential, storedRecords);
+      if (!reinstall && previousParts?.length && (store.getItem(readyKey) === '1' || hasValidPrevCred)) {
+        if (hasValidPrevCred) {
+          hasPreviousInstall = true;
+        } else {
+          try {
+            const verifiedPrev = await validRecords(storedRecords, previousParts, controller.signal, { startup: true });
+            hasPreviousInstall = verifiedPrev.size === previousParts.length;
+          } catch {
+            hasPreviousInstall = false;
+          }
+        }
+      }
+
       let records = null;
       let finishedIds = new Set();
 
@@ -1633,7 +1690,30 @@ export function createAssetPartDownloader({
         records = reinstallRecords || {};
         records.__parts = allParts.map(({ id, sha256 }) => ({ id, sha256 }));
         await writeReinstallRecords(records);
+      } else if (hasPreviousInstall) {
+        // Use an independent pending ledger so an interrupted update never overwrites the intact install.
+        finishedIds = await validRecords(storedRecords, allParts, controller.signal);
+        const pendingRecords = await readReinstallRecords();
+        const pendingParts = pendingRecords
+          ? allParts.filter((part) => !finishedIds.has(part.id) && pendingRecords[part.id]?.sha256 === part.sha256)
+          : [];
+        const pendingValidIds = pendingParts.length
+          ? await validRecords(pendingRecords, pendingParts, controller.signal)
+          : new Set();
+        records = {
+          __parts: allParts.map(({ id, sha256 }) => ({ id, sha256 })),
+        };
+        for (const part of allParts) {
+          if (finishedIds.has(part.id) && storedRecords?.[part.id]) {
+            records[part.id] = storedRecords[part.id];
+          } else if (pendingValidIds.has(part.id) && pendingRecords?.[part.id]) {
+            records[part.id] = pendingRecords[part.id];
+            finishedIds.add(part.id);
+          }
+        }
+        await writeReinstallRecords(records);
       } else {
+        store.removeItem(serverPathsKey);
         records = storedRecords;
         if (records) {
           records.__parts = allParts.map(({ id, sha256 }) => ({ id, sha256 }));
@@ -1669,7 +1749,8 @@ export function createAssetPartDownloader({
             throw Object.assign(new Error(`Service Worker 注册失败 (${swRes.reason})，无法启用本地缓存`), { errorCode: 'worker_uncontrolled' });
           }
         }
-        if (reinstall) {
+        store.removeItem(serverPathsKey);
+        if (reinstall || hasPreviousInstall) {
           const reinstallRec = await readReinstallRecords();
           const recordsToCommit = (reinstallRec && Object.keys(reinstallRec).length > 0) ? reinstallRec : records;
           if (recordsToCommit) {
@@ -2125,14 +2206,14 @@ export function createAssetPartDownloader({
                   releasePaths,
                   serverPaths: serverPaths || [],
                 };
-                if (reinstall) {
+                if (reinstall || hasPreviousInstall) {
                   await writeReinstallRecords(records);
                 } else {
                   await writeRecords(records);
                 }
               }
               if (stagingCache?.delete) await stagingCache.delete(stagingUrl(part, reinstall));
-              if (!reinstall) addFinishedPartId(part.id);
+              if (!reinstall && !hasPreviousInstall) addFinishedPartId(part.id);
               const commitMs = nowMs() - tCommit0;
               const curPart = state.parts.find((p) => p.index === partIndex);
               updatePart(partIndex, {
@@ -2245,7 +2326,7 @@ export function createAssetPartDownloader({
                 updatePart(partIndex, { receivedBytes: partReceived, percent: pPct });
                 setState({ receivedBytes });
                 updateThroughput(chunkBytes);
-              });
+              }, part.sha256);
             } finally {
               clearTimeout(idleTimer);
             }
@@ -2372,7 +2453,8 @@ export function createAssetPartDownloader({
             throw Object.assign(new Error(`Service Worker 注册失败 (${swRes.reason})，无法启用本地缓存`), { errorCode: 'worker_uncontrolled' });
           }
         }
-        if (reinstall && records) {
+        store.removeItem(serverPathsKey);
+        if ((reinstall || hasPreviousInstall) && records) {
           await writeRecords(records);
           await clearReinstallRecords();
         }
@@ -2425,10 +2507,11 @@ export function createAssetPartDownloader({
         });
       } else {
         let liveValid = false;
+        let stored = null;
         if (!err?.message?.includes('Service Worker') && !paused) {
           verifyController = new AbortController();
           try {
-            const stored = await readRecords();
+            stored = await readRecords();
             if (stored?.__parts?.length && !paused) {
               const v = await validRecords(stored, stored.__parts, verifyController.signal);
               if (v.size === stored.__parts.length) {
@@ -2457,24 +2540,63 @@ export function createAssetPartDownloader({
           return;
         }
 
+        const restoredCred = liveValid ? (previousCredential || await readCredential()) : null;
         if (!liveValid) {
           store.removeItem(readyKey);
           sessionVerified = null;
+        } else {
+          store.setItem(readyKey, '1');
         }
-        setState({
-          phase: 'error',
-          ready: liveValid,
-          speed: 0,
-          speedText: '',
-          etaSeconds: 0,
-          etaText: '',
-          extractSpeed: 0,
-          extractSpeedText: '',
-          importProgress: null,
-          error: err.message || '下载出错，请重试',
-          errorCode: err.errorCode || null,
-          statusText: `下载未完成：${err.message || '未知错误'}`,
-        });
+
+        if (liveValid && background) {
+          trace('background_update_failed', { error: err?.message || String(err) });
+          sessionVerified = previousSessionVerified || (restoredCred ? {
+            reason: 'local',
+            at: Date.now(),
+            credential: restoredCred,
+            samples: collectRepresentativeSamples(stored || {}),
+          } : null);
+          setState({
+            phase: 'complete',
+            ready: true,
+            percent: 100,
+            totalParts: 0,
+            completedParts: 0,
+            parts: [],
+            totalBytes: 0,
+            receivedBytes: 0,
+            downloadingIndex: 0,
+            importingIndex: 0,
+            speed: 0,
+            speedText: '',
+            etaSeconds: 0,
+            etaText: '',
+            extractSpeed: 0,
+            extractSpeedText: '',
+            importProgress: null,
+            error: null,
+            errorCode: null,
+            errorStage: null,
+            credential: restoredCred || state.credential,
+            statusText: '素材已就绪，可直接进入游戏',
+          });
+        } else {
+          setState({
+            phase: 'error',
+            ready: liveValid,
+            speed: 0,
+            speedText: '',
+            etaSeconds: 0,
+            etaText: '',
+            extractSpeed: 0,
+            extractSpeedText: '',
+            importProgress: null,
+            credential: liveValid ? (restoredCred || state.credential) : state.credential,
+            error: err.message || '下载出错，请重试',
+            errorCode: err.errorCode || null,
+            statusText: `下载未完成：${err.message || '未知错误'}`,
+          });
+        }
       }
       emit();
     } finally {
@@ -2484,27 +2606,32 @@ export function createAssetPartDownloader({
     }
   }
 
-  function start(reinstall = false) {
+  function start(reinstall = false, { background = false } = {}) {
     if (running) {
       if (paused) {
         reinstallPending = reinstall;
+        queuedBackground = background && !reinstall;
         queuedRestart ||= new Promise((resolve) => { resolveQueuedRestart = resolve; });
         return queuedRestart;
       }
       return running;
     }
     reinstallPending = reinstall;
+    const isBackground = background && !reinstall;
     const locks = globalThis.navigator?.locks;
-    const execute = () => run(reinstallPending);
+    const execute = () => run(reinstallPending, { background: isBackground });
     const task = (locks?.request ? locks.request('sp-asset-part-install', execute) : execute()).finally(() => {
       if (state.phase === 'complete') reinstallPending = false;
       running = null;
       if (queuedRestart) {
         const done = resolveQueuedRestart;
+        const nextReinstall = reinstallPending;
+        const nextBg = queuedBackground;
         queuedRestart = null;
         resolveQueuedRestart = null;
+        queuedBackground = false;
         paused = false;
-        done?.(start(reinstallPending));
+        done?.(start(nextReinstall, { background: nextBg }));
       }
     });
     running = task;
